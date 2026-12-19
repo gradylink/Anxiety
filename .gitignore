@@ -1,0 +1,16 @@
+build/
+build-*/
+.cache/
+.DS_Store
+
+# I do not currently have permission to redistribute the method used to get decrypted pdfw files
+src/crypto.cpp
+src/crypto/*
+src/crypto-*.cpp
+src/crypto-*.hpp
+include/crypto/*
+include/crypto-*.hpp
+cmake/crypto.cmake
+cmake/crypto/*
+cmake/crypto-*.patch
+cmake/crypto-*.cmake
