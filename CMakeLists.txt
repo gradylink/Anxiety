@@ -23,6 +23,7 @@ add_library(anxiety STATIC
   src/pattern.cpp
   src/disasm.cpp
   src/assembler.cpp
+  src/instruction_pattern.cpp
   ${ANXIETY_CRYPTO_SOURCE}
 )
 add_library(anxiety::anxiety ALIAS anxiety)

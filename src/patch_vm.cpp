@@ -1,5 +1,6 @@
 #include "anxiety/patch_vm.hpp"
 
+#include "anxiety/instruction_pattern.hpp"
 #include "anxiety/pattern.hpp"
 
 extern "C" {
@@ -193,6 +194,29 @@ int luaFindPattern(lua_State *L) {
   });
 }
 
+int luaFindInstructions(lua_State *L) {
+  return guarded(L, [&] {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    std::vector<std::string> instructions;
+    lua_Integer n = luaL_len(L, 1);
+    for (lua_Integer i = 1; i <= n; ++i) {
+      lua_rawgeti(L, 1, i);
+      instructions.emplace_back(luaL_checkstring(L, -1));
+      lua_pop(L, 1);
+    }
+
+    InstructionPatternResult built = buildInstructionPattern(*getContext(L).assembler, instructions);
+    pushVaArray(L, findPattern(*getContext(L).image, built.pattern));
+
+    lua_createtable(L, static_cast<int>(built.instructionOffsets.size()), 0);
+    for (std::size_t i = 0; i < built.instructionOffsets.size(); ++i) {
+      lua_pushinteger(L, built.instructionOffsets[i]);
+      lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 2;
+  });
+}
+
 int luaFindBytes(lua_State *L) {
   return guarded(L, [&] {
     std::size_t length = 0;
@@ -301,6 +325,7 @@ const luaL_Reg apiFunctions[] = {
   {"put_blob", luaPutBlob},
   {"assert_u32", luaAssertU32},
   {"find_pattern", luaFindPattern},
+  {"find_instructions", luaFindInstructions},
   {"find_bytes", luaFindBytes},
   {"find_free_space", luaFindFreeSpace},
   {"find_pointer", luaFindPointer},
