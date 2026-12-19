@@ -1,5 +1,7 @@
 #include "anxiety/patch_vm.hpp"
 
+#include "anxiety/pattern.hpp"
+
 extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
@@ -18,7 +20,16 @@ struct ApiContext {
   FirmwareImage *image;
   const PatchPackage *package;
   std::function<void(const std::string &)> *logFn;
+  Disassembler *disassembler;
 };
+
+void pushVaArray(lua_State *L, const std::vector<std::uint32_t> &vas) {
+  lua_createtable(L, static_cast<int>(vas.size()), 0);
+  for (std::size_t i = 0; i < vas.size(); ++i) {
+    lua_pushinteger(L, vas[i]);
+    lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+  }
+}
 
 ApiContext &getContext(lua_State *L) {
   lua_getfield(L, LUA_REGISTRYINDEX, contextRegistryKey);
@@ -172,6 +183,72 @@ int luaAssertU32(lua_State *L) {
   });
 }
 
+int luaFindPattern(lua_State *L) {
+  return guarded(L, [&] {
+    const char *patternText = luaL_checkstring(L, 1);
+    BytePattern pattern = parseBytePattern(patternText);
+    pushVaArray(L, findPattern(*getContext(L).image, pattern));
+    return 1;
+  });
+}
+
+int luaFindBytes(lua_State *L) {
+  return guarded(L, [&] {
+    std::size_t length = 0;
+    const char *data = luaL_checklstring(L, 1, &length);
+    pushVaArray(L, findBytes(*getContext(L).image, std::span(reinterpret_cast<const std::uint8_t *>(data), length)));
+    return 1;
+  });
+}
+
+int luaFindPointer(lua_State *L) {
+  return guarded(L, [&] {
+    auto value = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
+    std::uint8_t needle[4] = {
+        static_cast<std::uint8_t>(value),
+        static_cast<std::uint8_t>(value >> 8),
+        static_cast<std::uint8_t>(value >> 16),
+        static_cast<std::uint8_t>(value >> 24),
+    };
+    pushVaArray(L, findBytes(*getContext(L).image, std::span(needle, 4)));
+    return 1;
+  });
+}
+
+int luaDisasm(lua_State *L) {
+  return guarded(L, [&] {
+    std::uint32_t va = checkVa(L, 1);
+    auto byteCount = static_cast<std::size_t>(luaL_checkinteger(L, 2));
+    const ApiContext &ctx = getContext(L);
+    std::vector<Instruction> insns = ctx.disassembler->disassemble(*ctx.image, va, byteCount);
+
+    lua_createtable(L, static_cast<int>(insns.size()), 0);
+    for (std::size_t i = 0; i < insns.size(); ++i) {
+      const Instruction &insn = insns[i];
+      lua_createtable(L, 0, 4);
+      lua_pushinteger(L, insn.address);
+      lua_setfield(L, -2, "address");
+      lua_pushinteger(L, insn.size);
+      lua_setfield(L, -2, "size");
+      lua_pushstring(L, insn.mnemonic.c_str());
+      lua_setfield(L, -2, "mnemonic");
+      lua_pushstring(L, insn.opStr.c_str());
+      lua_setfield(L, -2, "op_str");
+      lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+  });
+}
+
+int luaFindCallsTo(lua_State *L) {
+  return guarded(L, [&] {
+    std::uint32_t targetVa = checkVa(L, 1);
+    const ApiContext &ctx = getContext(L);
+    pushVaArray(L, ctx.disassembler->findCallsTo(*ctx.image, targetVa));
+    return 1;
+  });
+}
+
 int luaLog(lua_State *L) {
   const char *message = luaL_checkstring(L, 1);
   const ApiContext &ctx = getContext(L);
@@ -195,6 +272,11 @@ const luaL_Reg apiFunctions[] = {
   {"get_blob", luaGetBlob},
   {"put_blob", luaPutBlob},
   {"assert_u32", luaAssertU32},
+  {"find_pattern", luaFindPattern},
+  {"find_bytes", luaFindBytes},
+  {"find_pointer", luaFindPointer},
+  {"disasm", luaDisasm},
+  {"find_calls_to", luaFindCallsTo},
   {"log", luaLog},
   {nullptr, nullptr},
 };
@@ -227,6 +309,7 @@ void PatchVm::registerApi() {
   context.image = &image_;
   context.package = &package_;
   context.logFn = &logFn_;
+  context.disassembler = &disassembler_;
 
   lua_pushlightuserdata(lua_, &context);
   lua_setfield(lua_, LUA_REGISTRYINDEX, contextRegistryKey);

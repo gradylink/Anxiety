@@ -1,5 +1,6 @@
 #pragma once
 
+#include "anxiety/disasm.hpp"
 #include "anxiety/firmware_image.hpp"
 #include "anxiety/patch_container.hpp"
 
@@ -31,6 +32,7 @@ private:
   const PatchPackage &package_;
   std::function<void(const std::string &)> logFn_;
   lua_State *lua_ = nullptr;
+  Disassembler disassembler_;
 
   void registerApi();
 };

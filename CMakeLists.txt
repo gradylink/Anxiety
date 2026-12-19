@@ -20,6 +20,8 @@ add_library(anxiety STATIC
   src/firmware_image.cpp
   src/patch_container.cpp
   src/patch_vm.cpp
+  src/pattern.cpp
+  src/disasm.cpp
   ${ANXIETY_CRYPTO_SOURCE}
 )
 add_library(anxiety::anxiety ALIAS anxiety)
@@ -29,6 +31,9 @@ target_include_directories(anxiety PUBLIC
 )
 
 cl_add_dep(anxiety lua VERSION "5.5.1" PRIVATE)
+
+cl_add_recipe(capstone ${CMAKE_CURRENT_SOURCE_DIR}/cmake/capstone.cmake)
+cl_add_dep(anxiety capstone VERSION "5.0.3" PRIVATE STATIC)
 
 # For crypto dependencies
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/cmake/crypto.cmake)
