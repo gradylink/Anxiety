@@ -38,7 +38,9 @@ endif()
 if(ANXIETY_BUILD_CLI)
   add_executable(anxiety-cli
     tools/cli/main.cpp
+    tools/cli/pdos_zip.cpp
   )
   target_link_libraries(anxiety-cli PRIVATE anxiety::anxiety)
+  cl_add_dep(anxiety-cli miniz VERSION "3.1.2" PRIVATE STATIC)
   set_target_properties(anxiety-cli PROPERTIES OUTPUT_NAME "anxiety")
 endif()

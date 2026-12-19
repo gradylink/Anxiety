@@ -24,7 +24,11 @@ anxiety apply   <firmware.bin> <patch.anxp> -o <out.bin> [--base-va 0xADDR] [--h
 anxiety pack    <manifest.lua> -o <out.anxp> [--blob name=path ...]
 anxiety unpack  <patch.anxp> -o <dir>
 anxiety decrypt <firmware.enc> -o <out.bin> --pdkey <path> --unlock-key <value>  # stub by default, see src/crypto_stub.cpp
-anxiety encrypt <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value>  # stub by default, see src/crypto_stub.cpp
+anxiety encrypt <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value> --original <original.enc>  # stub by default, see src/crypto_stub.cpp
+
+anxiety pdos-extract <in.pdos> -o <out.bin> [--entry NAME]
+anxiety pdos-replace <in.pdos> <new-entry-file> -o <out.pdos> [--entry NAME]
+anxiety patch-pdos <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value> [--entry NAME]
 ```
 
 See [examples/enable_saved_toast](examples/enable_saved_toast) for a simple

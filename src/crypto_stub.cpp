@@ -15,7 +15,12 @@ public:
     );
   }
 
-  std::vector<std::uint8_t> encrypt(std::span<const std::uint8_t> /*decryptedBody*/, std::span<const std::uint8_t> /*pdKey*/, const std::string & /*unlockKey*/) override {
+  std::vector<std::uint8_t> encrypt(
+    std::span<const std::uint8_t> /*decryptedBody*/,
+    std::span<const std::uint8_t> /*originalContainer*/,
+    std::span<const std::uint8_t> /*pdKey*/,
+    const std::string & /*unlockKey*/
+  ) override {
     throw NotImplementedError(
       "anxiety::FirmwareCipher::encrypt is not implemented. Implement your own FirmwareCipher and return it from createFirmwareCipher() in src/crypto.cpp."
     );

@@ -2,12 +2,14 @@
 #include "anxiety/firmware_image.hpp"
 #include "anxiety/patch_container.hpp"
 #include "anxiety/patch_vm.hpp"
+#include "pdos_zip.hpp"
 
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -94,7 +96,21 @@ Usage:
   anxiety pack    <manifest.lua> -o <out.anxp> [--blob name=path ...]
   anxiety unpack  <patch.anxp> -o <dir>
   anxiety decrypt <firmware.enc> -o <out.bin> --pdkey <path> --unlock-key <value>
-  anxiety encrypt <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value>
+  anxiety encrypt <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value> --original <original.enc>
+
+  anxiety pdos-extract <in.pdos> -o <out.bin> [--entry NAME]
+                  Pulls one entry's raw bytes out of a .pdos zip (default entry: pdfw).
+  anxiety pdos-replace <in.pdos> <new-entry-file> -o <out.pdos> [--entry NAME]
+                  Writes a new .pdos with one entry's bytes swapped in; every
+                  other entry is copied over untouched (default entry: pdfw).
+  anxiety patch-pdos <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value>
+                  [--entry NAME] [--base-va 0xADDR] [--header-size 0xN] [--free-space START:END]
+                  [--set-version VALUE] [--version-entry NAME]
+                  Extracts pdfw from in.pdos, decrypts it, applies patch.anxp,
+                  re-encrypts, and writes a new .pdos with everything else
+                  copied over untouched. --set-version also overwrites the
+                  "version" entry at the pdos root with VALUE, in the same
+                  pass (default version entry name: version).
 )";
 }
 
@@ -207,15 +223,99 @@ int cmdDecrypt(std::vector<std::string> args) {
 int cmdEncrypt(std::vector<std::string> args) {
   std::optional<std::string> out = takeFlag(args, "-o");
   if (!out) out = takeFlag(args, "--out");
+  std::optional<std::string> originalPath = takeFlag(args, "--original");
   CipherInputs cipherInputs = takeCipherInputs(args);
-  if (args.empty()) fail("encrypt needs <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value>");
+  if (args.empty()) fail("encrypt needs <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value> --original <original-encrypted-container>");
   if (!out) fail("encrypt needs -o <out.enc>");
+  if (!originalPath) fail("encrypt needs --original <original-encrypted-container>");
 
   std::vector<std::uint8_t> decryptedBody = readFileBytes(args[0]);
+  std::vector<std::uint8_t> originalContainer = readFileBytes(*originalPath);
   auto cipher = anxiety::createFirmwareCipher();
-  std::vector<std::uint8_t> rawContainer = cipher->encrypt(decryptedBody, cipherInputs.pdKey, cipherInputs.unlockKey);
+  std::vector<std::uint8_t> rawContainer = cipher->encrypt(decryptedBody, originalContainer, cipherInputs.pdKey, cipherInputs.unlockKey);
   writeFileBytes(*out, rawContainer);
   std::cout << std::format("wrote {} ({} bytes)\n", *out, rawContainer.size());
+  return 0;
+}
+
+int cmdPdosExtract(std::vector<std::string> args) {
+  std::optional<std::string> out = takeFlag(args, "-o");
+  if (!out) out = takeFlag(args, "--out");
+  std::optional<std::string> entry = takeFlag(args, "--entry");
+  if (args.empty()) fail("pdos-extract needs <in.pdos> -o <out.bin>");
+  if (!out) fail("pdos-extract needs -o <out.bin>");
+
+  std::string entryName = entry.value_or("pdfw");
+  auto data = anxietycli::readZipEntry(args[0], entryName);
+  if (!data) fail(std::format("'{}' has no entry named '{}'", args[0], entryName));
+
+  writeFileBytes(*out, *data);
+  std::cout << std::format("wrote {} ({} bytes, from '{}' in {})\n", *out, data->size(), entryName, args[0]);
+  return 0;
+}
+
+int cmdPdosReplace(std::vector<std::string> args) {
+  std::optional<std::string> out = takeFlag(args, "-o");
+  if (!out) out = takeFlag(args, "--out");
+  std::optional<std::string> entry = takeFlag(args, "--entry");
+  if (args.size() < 2) fail("pdos-replace needs <in.pdos> <new-entry-file> -o <out.pdos>");
+  if (!out) fail("pdos-replace needs -o <out.pdos>");
+
+  std::string entryName = entry.value_or("pdfw");
+  std::vector<std::uint8_t> newData = readFileBytes(args[1]);
+  anxietycli::replaceZipEntry(args[0], *out, entryName, newData);
+  std::cout << std::format("wrote {} (replaced '{}' with {} bytes)\n", *out, entryName, newData.size());
+  return 0;
+}
+
+int cmdPatchPdos(std::vector<std::string> args) {
+  std::optional<std::string> out = takeFlag(args, "-o");
+  if (!out) out = takeFlag(args, "--out");
+  std::optional<std::string> entry = takeFlag(args, "--entry");
+  std::optional<std::string> baseVaStr = takeFlag(args, "--base-va");
+  std::optional<std::string> headerSizeStr = takeFlag(args, "--header-size");
+  std::optional<std::string> freeSpaceStr = takeFlag(args, "--free-space");
+  std::optional<std::string> setVersion = takeFlag(args, "--set-version");
+  std::optional<std::string> versionEntry = takeFlag(args, "--version-entry");
+  CipherInputs cipherInputs = takeCipherInputs(args);
+
+  if (args.size() < 2) fail("patch-pdos needs <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value>");
+  if (!out) fail("patch-pdos needs -o <out.pdos>");
+
+  std::string entryName = entry.value_or("pdfw");
+
+  auto rawContainer = anxietycli::readZipEntry(args[0], entryName);
+  if (!rawContainer) fail(std::format("'{}' has no entry named '{}'", args[0], entryName));
+
+  auto cipher = anxiety::createFirmwareCipher();
+  std::vector<std::uint8_t> decryptedBytes = cipher->decrypt(*rawContainer, cipherInputs.pdKey, cipherInputs.unlockKey);
+
+  std::uint32_t baseVa = baseVaStr ? parseAddress(*baseVaStr) : FirmwareImage::defaultBaseVa;
+  std::uint32_t headerSize = headerSizeStr ? parseAddress(*headerSizeStr) : FirmwareImage::defaultHeaderSize;
+  FirmwareImage image(std::move(decryptedBytes), baseVa, headerSize);
+
+  if (freeSpaceStr) {
+    auto colon = freeSpaceStr->find(':');
+    if (colon == std::string::npos) fail("--free-space wants START:END, e.g. --free-space 0x240e8200:0x24100000");
+    image.setFreeSpaceRange(parseAddress(freeSpaceStr->substr(0, colon)), parseAddress(freeSpaceStr->substr(colon + 1)));
+  }
+
+  PatchPackage package = PatchPackage::loadFromFile(args[1]);
+  PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; });
+  vm.run();
+
+  std::vector<std::uint8_t> reEncrypted = cipher->encrypt(image.bytes(), *rawContainer, cipherInputs.pdKey, cipherInputs.unlockKey);
+
+  std::map<std::string, std::vector<std::uint8_t>> replacements = {{entryName, reEncrypted}};
+  if (setVersion) {
+    std::string versionEntryName = versionEntry.value_or("version");
+    replacements[versionEntryName] = std::vector<std::uint8_t>(setVersion->begin(), setVersion->end());
+  }
+
+  anxietycli::replaceZipEntries(args[0], *out, replacements);
+  std::cout << std::format("wrote {} ({} byte '{}' entry, from a {} byte decrypted image", *out, reEncrypted.size(), entryName, image.size());
+  if (setVersion) std::cout << std::format(", version set to '{}'", *setVersion);
+  std::cout << ")\n";
   return 0;
 }
 
@@ -238,6 +338,9 @@ int main(int argc, char **argv) {
     if (command == "unpack") return cmdUnpack(args);
     if (command == "decrypt") return cmdDecrypt(args);
     if (command == "encrypt") return cmdEncrypt(args);
+    if (command == "pdos-extract") return cmdPdosExtract(args);
+    if (command == "pdos-replace") return cmdPdosReplace(args);
+    if (command == "patch-pdos") return cmdPatchPdos(args);
     if (command == "help" || command == "--help" || command == "-h") {
       printUsage();
       return 0;
