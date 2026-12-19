@@ -21,6 +21,7 @@ struct ApiContext {
   const PatchPackage *package;
   std::function<void(const std::string &)> *logFn;
   Disassembler *disassembler;
+  Assembler *assembler;
 };
 
 void pushVaArray(lua_State *L, const std::vector<std::uint32_t> &vas) {
@@ -201,6 +202,23 @@ int luaFindBytes(lua_State *L) {
   });
 }
 
+int luaFindFreeSpace(lua_State *L) {
+  return guarded(L, [&] {
+    auto minLength = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
+    std::vector<FreeSpaceRun> runs = findFreeSpace(*getContext(L).image, minLength);
+    lua_createtable(L, static_cast<int>(runs.size()), 0);
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+      lua_createtable(L, 0, 2);
+      lua_pushinteger(L, runs[i].va);
+      lua_setfield(L, -2, "va");
+      lua_pushinteger(L, runs[i].length);
+      lua_setfield(L, -2, "length");
+      lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+  });
+}
+
 int luaFindPointer(lua_State *L) {
   return guarded(L, [&] {
     auto value = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
@@ -249,6 +267,16 @@ int luaFindCallsTo(lua_State *L) {
   });
 }
 
+int luaAssemble(lua_State *L) {
+  return guarded(L, [&] {
+    std::uint32_t va = checkVa(L, 1);
+    const char *asmText = luaL_checkstring(L, 2);
+    std::vector<std::uint8_t> bytes = getContext(L).assembler->assemble(va, asmText);
+    lua_pushlstring(L, reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    return 1;
+  });
+}
+
 int luaLog(lua_State *L) {
   const char *message = luaL_checkstring(L, 1);
   const ApiContext &ctx = getContext(L);
@@ -274,9 +302,11 @@ const luaL_Reg apiFunctions[] = {
   {"assert_u32", luaAssertU32},
   {"find_pattern", luaFindPattern},
   {"find_bytes", luaFindBytes},
+  {"find_free_space", luaFindFreeSpace},
   {"find_pointer", luaFindPointer},
   {"disasm", luaDisasm},
   {"find_calls_to", luaFindCallsTo},
+  {"assemble", luaAssemble},
   {"log", luaLog},
   {nullptr, nullptr},
 };
@@ -310,6 +340,7 @@ void PatchVm::registerApi() {
   context.package = &package_;
   context.logFn = &logFn_;
   context.disassembler = &disassembler_;
+  context.assembler = &assembler_;
 
   lua_pushlightuserdata(lua_, &context);
   lua_setfield(lua_, LUA_REGISTRYINDEX, contextRegistryKey);

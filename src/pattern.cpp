@@ -61,4 +61,25 @@ std::vector<std::uint32_t> findBytes(const FirmwareImage &image, std::span<const
   return hits;
 }
 
+std::vector<FreeSpaceRun> findFreeSpace(const FirmwareImage &image, std::uint32_t minLength) {
+  std::vector<FreeSpaceRun> runs;
+  const auto &bytes = image.bytes();
+  std::size_t offset = image.headerSize();
+  while (offset < bytes.size()) {
+    std::uint8_t fill = bytes[offset];
+    if (fill != 0x00 && fill != 0xFF) {
+      ++offset;
+      continue;
+    }
+    std::size_t start = offset;
+    while (offset < bytes.size() && bytes[offset] == fill) ++offset;
+    std::size_t length = offset - start;
+    if (length >= minLength) {
+      runs.push_back({image.offsetToVa(start), static_cast<std::uint32_t>(length)});
+    }
+  }
+  std::sort(runs.begin(), runs.end(), [](const FreeSpaceRun &a, const FreeSpaceRun &b) { return a.length > b.length; });
+  return runs;
+}
+
 } // namespace anxiety
