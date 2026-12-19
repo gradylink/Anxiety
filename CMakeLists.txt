@@ -19,6 +19,7 @@ endif()
 add_library(anxiety STATIC
   src/firmware_image.cpp
   src/patch_container.cpp
+  src/patch_registry.cpp
   src/patch_vm.cpp
   src/pattern.cpp
   src/disasm.cpp

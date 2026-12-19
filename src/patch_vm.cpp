@@ -9,6 +9,7 @@ extern "C" {
 #include <lualib.h>
 }
 
+#include <array>
 #include <format>
 
 namespace anxiety {
@@ -23,6 +24,7 @@ struct ApiContext {
   std::function<void(const std::string &)> *logFn;
   Disassembler *disassembler;
   Assembler *assembler;
+  std::optional<PatchRegistry> *registry;
 };
 
 void pushVaArray(lua_State *L, const std::vector<std::uint32_t> &vas) {
@@ -133,7 +135,10 @@ int luaAlloc(lua_State *L) {
   return guarded(L, [&] {
     auto size = static_cast<std::size_t>(luaL_checkinteger(L, 1));
     std::size_t alignment = lua_isnoneornil(L, 2) ? 4 : static_cast<std::size_t>(luaL_checkinteger(L, 2));
-    lua_pushinteger(L, getContext(L).image->allocate(size, alignment));
+    const ApiContext &ctx = getContext(L);
+    std::uint32_t va = ctx.image->allocate(size, alignment);
+    if (ctx.registry->has_value()) (*ctx.registry)->syncNextFree(*ctx.image);
+    lua_pushinteger(L, va);
     return 1;
   });
 }
@@ -141,6 +146,75 @@ int luaAlloc(lua_State *L) {
 int luaSetFreeSpaceRange(lua_State *L) {
   return guarded(L, [&] {
     getContext(L).image->setFreeSpaceRange(checkVa(L, 1), checkVa(L, 2));
+    return 0;
+  });
+}
+
+void pushExportsArray(lua_State *L, const std::array<std::uint32_t, 4> &exports) {
+  lua_createtable(L, 4, 0);
+  for (std::size_t i = 0; i < exports.size(); ++i) {
+    lua_pushinteger(L, exports[i]);
+    lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+  }
+}
+
+std::array<std::uint32_t, 4> checkExportsArray(lua_State *L, int arg) {
+  luaL_checktype(L, arg, LUA_TTABLE);
+  std::array<std::uint32_t, 4> exports{};
+  for (std::size_t i = 0; i < exports.size(); ++i) {
+    lua_rawgeti(L, arg, static_cast<lua_Integer>(i + 1));
+    exports[i] = static_cast<std::uint32_t>(luaL_checkinteger(L, -1));
+    lua_pop(L, 1);
+  }
+  return exports;
+}
+
+void tryResolveExistingRegistry(const ApiContext &ctx) {
+  if (ctx.registry->has_value()) return;
+  auto found = PatchRegistry::find(*ctx.image);
+  if (found) *ctx.registry = std::move(found);
+}
+
+int luaRegistryEnsure(lua_State *L) {
+  return guarded(L, [&] {
+    auto minFreeBytes = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
+    const ApiContext &ctx = getContext(L);
+    tryResolveExistingRegistry(ctx);
+    if (!ctx.registry->has_value()) {
+      *ctx.registry = PatchRegistry::create(*ctx.image, minFreeBytes);
+    }
+    return 0;
+  });
+}
+
+int luaRegistryFind(lua_State *L) {
+  return guarded(L, [&] {
+    const char *name = luaL_checkstring(L, 1);
+    const ApiContext &ctx = getContext(L);
+    tryResolveExistingRegistry(ctx);
+    if (!ctx.registry->has_value()) {
+      lua_pushnil(L);
+      return 1;
+    }
+    std::optional<CapabilityRecord> record = (*ctx.registry)->findCapability(name);
+    if (!record) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_pushinteger(L, record->version);
+    pushExportsArray(L, record->exports);
+    return 2;
+  });
+}
+
+int luaRegistryRegister(lua_State *L) {
+  return guarded(L, [&] {
+    const char *name = luaL_checkstring(L, 1);
+    auto version = static_cast<std::uint16_t>(luaL_checkinteger(L, 2));
+    std::array<std::uint32_t, 4> exports = checkExportsArray(L, 3);
+    const ApiContext &ctx = getContext(L);
+    if (!ctx.registry->has_value()) return luaL_error(L, "pdfw.registry_ensure must be called before pdfw.registry_register");
+    (*ctx.registry)->registerCapability(name, version, exports);
     return 0;
   });
 }
@@ -247,10 +321,10 @@ int luaFindPointer(lua_State *L) {
   return guarded(L, [&] {
     auto value = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
     std::uint8_t needle[4] = {
-        static_cast<std::uint8_t>(value),
-        static_cast<std::uint8_t>(value >> 8),
-        static_cast<std::uint8_t>(value >> 16),
-        static_cast<std::uint8_t>(value >> 24),
+      static_cast<std::uint8_t>(value),
+      static_cast<std::uint8_t>(value >> 8),
+      static_cast<std::uint8_t>(value >> 16),
+      static_cast<std::uint8_t>(value >> 24),
     };
     pushVaArray(L, findBytes(*getContext(L).image, std::span(needle, 4)));
     return 1;
@@ -321,6 +395,9 @@ const luaL_Reg apiFunctions[] = {
   {"nop_thumb16", luaNopThumb16},
   {"set_free_space_range", luaSetFreeSpaceRange},
   {"alloc", luaAlloc},
+  {"registry_ensure", luaRegistryEnsure},
+  {"registry_find", luaRegistryFind},
+  {"registry_register", luaRegistryRegister},
   {"get_blob", luaGetBlob},
   {"put_blob", luaPutBlob},
   {"assert_u32", luaAssertU32},
@@ -366,6 +443,7 @@ void PatchVm::registerApi() {
   context.logFn = &logFn_;
   context.disassembler = &disassembler_;
   context.assembler = &assembler_;
+  context.registry = &registry_;
 
   lua_pushlightuserdata(lua_, &context);
   lua_setfield(lua_, LUA_REGISTRYINDEX, contextRegistryKey);

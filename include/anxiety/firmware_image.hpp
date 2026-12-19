@@ -48,6 +48,7 @@ public:
 
   void setFreeSpaceRange(std::uint32_t startVa, std::uint32_t endVa);
   std::uint32_t allocate(std::size_t byteCount, std::size_t alignment = 4);
+  std::uint32_t freeSpaceCursor() const { return freeSpaceCursor_; }
 
 private:
   std::vector<std::uint8_t> bytes_;

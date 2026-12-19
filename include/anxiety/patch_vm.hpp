@@ -4,8 +4,10 @@
 #include "anxiety/disasm.hpp"
 #include "anxiety/firmware_image.hpp"
 #include "anxiety/patch_container.hpp"
+#include "anxiety/patch_registry.hpp"
 
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -35,6 +37,7 @@ private:
   lua_State *lua_ = nullptr;
   Disassembler disassembler_;
   Assembler assembler_;
+  std::optional<PatchRegistry> registry_;
 
   void registerApi();
 };
