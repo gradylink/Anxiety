@@ -4,20 +4,28 @@
 #include "anxiety/patch_vm.hpp"
 #include "pdos_zip.hpp"
 
+#include <toml++/toml.hpp>
+
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 namespace {
 
 using anxiety::FirmwareImage;
+using anxiety::PatchMetadata;
 using anxiety::PatchPackage;
 using anxiety::PatchVm;
 
@@ -52,6 +60,16 @@ std::vector<std::string> takeAllFlags(std::vector<std::string> &args, const std:
   return values;
 }
 
+bool takeBoolFlag(std::vector<std::string> &args, const std::string &name) {
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == name) {
+      args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
+      return true;
+    }
+  }
+  return false;
+}
+
 std::vector<std::uint8_t> readFileBytes(const std::string &path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) fail(std::format("could not open '{}'", path));
@@ -72,6 +90,227 @@ std::string readFileText(const std::string &path) {
   return ss.str();
 }
 
+struct SubprocessResult {
+  int exitCode;
+  std::string output;
+};
+
+SubprocessResult runSubprocess(const std::vector<std::string> &argv) {
+  int pipefd[2];
+  if (pipe(pipefd) != 0) fail("pipe() failed");
+
+  pid_t pid = fork();
+  if (pid < 0) fail("fork() failed");
+
+  if (pid == 0) {
+    dup2(pipefd[1], STDOUT_FILENO);
+    dup2(pipefd[1], STDERR_FILENO);
+    close(pipefd[0]);
+    close(pipefd[1]);
+
+    std::vector<char *> cargv;
+    cargv.reserve(argv.size() + 1);
+    for (const auto &s : argv) cargv.push_back(const_cast<char *>(s.c_str()));
+    cargv.push_back(nullptr);
+
+    execvp(cargv[0], cargv.data());
+    _exit(127);
+  }
+
+  close(pipefd[1]);
+  std::string output;
+  char buf[4096];
+  ssize_t n;
+  while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) output.append(buf, static_cast<std::size_t>(n));
+  close(pipefd[0]);
+
+  int status = 0;
+  waitpid(pid, &status, 0);
+  int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return {exitCode, output};
+}
+
+constexpr const char *kCompiledModuleLinkerScript = R"(
+SECTIONS {
+  . = 0x0;
+  .text : { *(.text*) }
+  .rodata : { *(.rodata*) }
+  .data : { *(.data*) }
+  .bss : { *(.bss*) }
+  /DISCARD/ : { *(.comment) *(.ARM.attributes) *(.note*) }
+}
+)";
+
+std::map<std::string, std::uint64_t> parseSectionSizes(const std::string &objdumpHeadersOutput) {
+  static const std::regex sectionLine(R"(^\s*\d+\s+(\S+)\s+([0-9a-fA-F]+)\s)");
+  std::map<std::string, std::uint64_t> sizes;
+  std::istringstream lines(objdumpHeadersOutput);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::smatch m;
+    if (!std::regex_search(line, m, sectionLine)) continue;
+    sizes[m[1].str()] = std::stoull(m[2].str(), nullptr, 16);
+  }
+  return sizes;
+}
+
+void checkNoDataSections(const std::map<std::string, std::uint64_t> &sectionSizes, const std::string &modulePath) {
+  for (const char *name : {".rodata", ".data", ".bss"}) {
+    auto it = sectionSizes.find(name);
+    if (it != sectionSizes.end() && it->second != 0) {
+      fail(
+        std::format(
+          "compiled module uses global/static storage, string literals, or const array initializers "
+          "(section '{}' is {} byte(s) in {}) -- a compiled module may only use function arguments, "
+          "locals, fixed numeric addresses, and FW_ADDR/FW_PTR/FW_CALL references (see fw_api.h)",
+          name,
+          it->second,
+          modulePath
+        )
+      );
+    }
+  }
+}
+
+struct Relocation {
+  std::string section;
+  std::uint64_t sectionOffset;
+  std::string type;
+  std::string symbol;
+};
+
+std::vector<Relocation> parseRelocations(const std::string &objdumpRelocOutput) {
+  static const std::regex sectionHeader(R"(^RELOCATION RECORDS FOR \[(\S+)\]:)");
+  static const std::regex relocLine(R"(^([0-9a-fA-F]+)\s+(\S+)\s+(\S+)\s*$)");
+  std::vector<Relocation> relocations;
+  std::string currentSection;
+  std::istringstream lines(objdumpRelocOutput);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::smatch m;
+    if (std::regex_search(line, m, sectionHeader)) {
+      currentSection = m[1].str();
+      continue;
+    }
+    if (currentSection.empty()) continue;
+    if (!std::regex_search(line, m, relocLine)) continue;
+    std::string valueField = m[3].str();
+    std::string symbol = valueField;
+    auto plus = valueField.find_last_of("+-");
+    if (plus != std::string::npos && plus != 0) {
+      symbol = valueField.substr(0, plus);
+      std::string addendStr = valueField.substr(plus);
+      long addend = std::strtol(addendStr.c_str(), nullptr, 0);
+      if (addend != 0) {
+        fail(
+          std::format(
+            "relocation against '{}' has a non-zero addend ({}) -- FW_ADDR/FW_CALL references must be plain, "
+            "unoffset symbol loads",
+            symbol,
+            addendStr
+          )
+        );
+      }
+    }
+    relocations.push_back(Relocation{currentSection, std::stoull(m[1].str(), nullptr, 16), m[2].str(), symbol});
+  }
+  return relocations;
+}
+
+std::map<std::string, std::uint32_t> readGlobalFunctionSymbols(const std::string &nmOutput) {
+  std::map<std::string, std::uint32_t> symbols;
+  std::istringstream lines(nmOutput);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::istringstream parts(line);
+    std::string addrStr, type, name;
+    if (!(parts >> addrStr >> type >> name)) continue;
+    if (type != "T") continue;
+    symbols[name] = static_cast<std::uint32_t>(std::stoul(addrStr, nullptr, 16));
+  }
+  return symbols;
+}
+
+struct TomlTable {
+  std::map<std::string, std::string> strings;
+  std::map<std::string, std::vector<std::string>> arrays;
+
+  std::string requireString(const std::string &key, const std::string &context) const {
+    auto it = strings.find(key);
+    if (it == strings.end()) fail(std::format("{}: missing required key '{}'", context, key));
+    return it->second;
+  }
+
+  std::string getString(const std::string &key, const std::string &fallback) const {
+    auto it = strings.find(key);
+    return it != strings.end() ? it->second : fallback;
+  }
+
+  std::vector<std::string> getArray(const std::string &key) const {
+    auto it = arrays.find(key);
+    return it != arrays.end() ? it->second : std::vector<std::string>{};
+  }
+};
+
+struct TomlDocument {
+  TomlTable patch;
+  std::vector<TomlTable> blobs;
+  std::vector<TomlTable> cFiles;
+};
+
+TomlTable tomlTableFrom(const toml::table &table, const std::string &path, const std::string &context) {
+  TomlTable out;
+  for (auto &&[key, node] : table) {
+    std::string name(key.str());
+    if (auto s = node.value<std::string>()) {
+      out.strings[name] = *s;
+      continue;
+    }
+    if (const toml::array *arr = node.as_array()) {
+      std::vector<std::string> items;
+      for (auto &&elem : *arr) {
+        auto s = elem.value<std::string>();
+        if (!s) fail(std::format("{}: [{}] array key '{}' must contain only strings", path, context, name));
+        items.push_back(*s);
+      }
+      out.arrays[name] = std::move(items);
+      continue;
+    }
+    fail(std::format("{}: [{}] key '{}' must be a string or an array of strings", path, context, name));
+  }
+  return out;
+}
+
+TomlDocument parseAnxietyToml(const std::string &path) {
+  toml::table root;
+  try {
+    root = toml::parse_file(path);
+  } catch (const toml::parse_error &e) {
+    fail(std::format("{}: {}", path, e.description()));
+  }
+
+  TomlDocument doc;
+  const toml::table *patch = root["patch"].as_table();
+  if (!patch) fail(std::format("{}: missing required [patch] section", path));
+  doc.patch = tomlTableFrom(*patch, path, "patch");
+
+  if (const toml::array *blobs = root["blobs"].as_array()) {
+    for (auto &&elem : *blobs) {
+      const toml::table *t = elem.as_table();
+      if (!t) fail(std::format("{}: [[blobs]] entries must be tables", path));
+      doc.blobs.push_back(tomlTableFrom(*t, path, "blobs"));
+    }
+  }
+  if (const toml::array *cFiles = root["c_files"].as_array()) {
+    for (auto &&elem : *cFiles) {
+      const toml::table *t = elem.as_table();
+      if (!t) fail(std::format("{}: [[c_files]] entries must be tables", path));
+      doc.cFiles.push_back(tomlTableFrom(*t, path, "c_files"));
+    }
+  }
+  return doc;
+}
+
 struct CipherInputs {
   std::vector<std::uint8_t> pdKey;
   std::string unlockKey;
@@ -83,6 +322,230 @@ CipherInputs takeCipherInputs(std::vector<std::string> &args) {
   if (!pdKeyPath) fail("this command needs --pdkey <path>");
   if (!unlockKey) fail("this command needs --unlock-key <value>");
   return CipherInputs{readFileBytes(*pdKeyPath), *unlockKey};
+}
+
+struct CompiledModule {
+  std::vector<std::uint8_t> blobBytes;
+  std::string symbolsLuaSource;
+  std::size_t exportCount;
+  std::size_t importCount;
+};
+
+CompiledModule compileCModule(
+  const std::vector<std::string> &sources, const std::string &prefix, const std::vector<std::string> &defines, const std::vector<std::string> &includeDirs, bool keepBuildDir
+) {
+  namespace fs = std::filesystem;
+  fs::path buildDir = fs::temp_directory_path() / std::format("anxiety-compile-c-{}-{}", static_cast<long>(::getpid()), static_cast<long>(std::time(nullptr)));
+  fs::create_directories(buildDir);
+
+  std::vector<std::string> objFiles;
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    fs::path objPath = buildDir / std::format("mod{}.o", i);
+    std::vector<std::string> gccArgs = {
+      prefix + "gcc",
+      "-c",
+      "-ffreestanding",
+      "-fno-pic",
+      "-mthumb",
+      "-march=armv7e-m",
+      "-mfloat-abi=soft",
+      "-Os",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-o",
+      objPath.string(),
+      sources[i],
+    };
+    for (const auto &d : defines) gccArgs.push_back("-D" + d);
+    for (const auto &d : includeDirs) gccArgs.push_back("-I" + d);
+
+    SubprocessResult res = runSubprocess(gccArgs);
+    if (res.exitCode != 0) {
+      fail(std::format("compiling '{}' failed (is '{}gcc' installed and on PATH? e.g. 'brew install gcc-arm-embedded'):\n{}", sources[i], prefix, res.output));
+    }
+    objFiles.push_back(objPath.string());
+  }
+
+  fs::path ldScriptPath = buildDir / "module.ld";
+  {
+    std::ofstream ldScript(ldScriptPath, std::ios::binary);
+    ldScript << kCompiledModuleLinkerScript;
+  }
+
+  fs::path linkedPath = buildDir / "module.elf";
+  std::vector<std::string> ldArgs = {
+    prefix + "ld",
+    "-o",
+    linkedPath.string(),
+    "-T",
+    ldScriptPath.string(),
+    "--no-warn-rwx-segments",
+    "--unresolved-symbols=ignore-all",
+    "--emit-relocs",
+  };
+  for (const auto &o : objFiles) ldArgs.push_back(o);
+  SubprocessResult linkRes = runSubprocess(ldArgs);
+  if (linkRes.exitCode != 0) fail(std::format("linking compiled module failed:\n{}", linkRes.output));
+
+  SubprocessResult headersRes = runSubprocess({prefix + "objdump", "-h", linkedPath.string()});
+  if (headersRes.exitCode != 0) fail(std::format("reading section headers failed:\n{}", headersRes.output));
+  std::map<std::string, std::uint64_t> sectionSizes = parseSectionSizes(headersRes.output);
+  checkNoDataSections(sectionSizes, linkedPath.string());
+
+  fs::path extractedPath = buildDir / "module.bin";
+  SubprocessResult extractRes = runSubprocess({prefix + "objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", linkedPath.string(), extractedPath.string()});
+  if (extractRes.exitCode != 0) fail(std::format("extracting flat binary failed:\n{}", extractRes.output));
+
+  SubprocessResult nmRes = runSubprocess({prefix + "nm", linkedPath.string()});
+  if (nmRes.exitCode != 0) fail(std::format("reading symbols failed:\n{}", nmRes.output));
+  std::map<std::string, std::uint32_t> exports = readGlobalFunctionSymbols(nmRes.output);
+
+  SubprocessResult relocRes = runSubprocess({prefix + "objdump", "-r", linkedPath.string()});
+  if (relocRes.exitCode != 0) fail(std::format("reading relocations failed:\n{}", relocRes.output));
+  std::vector<Relocation> relocations = parseRelocations(relocRes.output);
+
+  std::map<std::string, std::uint64_t> sectionBlobBase;
+  sectionBlobBase[".text"] = 0;
+  sectionBlobBase[".rodata"] = sectionSizes.count(".text") ? sectionSizes.at(".text") : 0;
+
+  std::ostringstream symbolsLua;
+  symbolsLua << "return {\n  exports = {\n";
+  for (const auto &[name, offset] : exports) symbolsLua << std::format("    {} = {:#x},\n", name, offset);
+  symbolsLua << "  },\n  imports = {\n";
+  std::size_t importCount = 0;
+  for (const Relocation &r : relocations) {
+    if (r.type != "R_ARM_ABS32") {
+      fail(
+        std::format(
+          "unsupported relocation type '{}' against '{}' in section {} -- only FW_ADDR/FW_PTR/FW_CALL-style "
+          "plain address loads (R_ARM_ABS32) are supported",
+          r.type,
+          r.symbol,
+          r.section
+        )
+      );
+    }
+    if (!sectionBlobBase.count(r.section)) {
+      fail(std::format("relocation against '{}' is in unexpected section '{}'", r.symbol, r.section));
+    }
+    std::uint64_t blobOffset = sectionBlobBase.at(r.section) + r.sectionOffset;
+    symbolsLua << std::format("    {{ symbol = \"{}\", offset = {:#x} }},\n", r.symbol, blobOffset);
+    ++importCount;
+  }
+  symbolsLua << "  },\n}\n";
+
+  std::vector<std::uint8_t> blobBytes = readFileBytes(extractedPath.string());
+
+  if (!keepBuildDir) {
+    std::error_code ec;
+    fs::remove_all(buildDir, ec);
+  }
+
+  return CompiledModule{std::move(blobBytes), symbolsLua.str(), exports.size(), importCount};
+}
+
+int cmdCompileC(std::vector<std::string> args) {
+  std::optional<std::string> out = takeFlag(args, "-o");
+  if (!out) out = takeFlag(args, "--out");
+  std::optional<std::string> symbolsOut = takeFlag(args, "--symbols");
+  std::optional<std::string> prefixOpt = takeFlag(args, "--toolchain-prefix");
+  std::vector<std::string> defines = takeAllFlags(args, "--define");
+  std::vector<std::string> includeDirs = takeAllFlags(args, "--include-dir");
+  bool keepBuildDir = takeBoolFlag(args, "--keep-build-dir");
+
+  if (args.empty()) fail("compile-c needs at least one <source.c> -o <out.bin> --symbols <out_symbols.lua>");
+  if (!out) fail("compile-c needs -o <out.bin>");
+  if (!symbolsOut) fail("compile-c needs --symbols <out_symbols.lua>");
+
+  std::string prefix = prefixOpt.value_or("arm-none-eabi-");
+  CompiledModule module = compileCModule(args, prefix, defines, includeDirs, keepBuildDir);
+
+  writeFileBytes(*out, module.blobBytes);
+  std::ofstream symbolsFile(*symbolsOut, std::ios::binary);
+  if (!symbolsFile) fail(std::format("could not open '{}' for writing", *symbolsOut));
+  symbolsFile << module.symbolsLuaSource;
+
+  std::cout << std::format("wrote {} ({} bytes), {} export(s), {} import(s) -> {}\n", *out, module.blobBytes.size(), module.exportCount, module.importCount, *symbolsOut);
+  return 0;
+}
+
+int cmdBuild(std::vector<std::string> args) {
+  std::optional<std::string> out = takeFlag(args, "-o");
+  if (!out) out = takeFlag(args, "--out");
+  std::optional<std::string> prefixOpt = takeFlag(args, "--toolchain-prefix");
+  bool keepBuildDir = takeBoolFlag(args, "--keep-build-dir");
+
+  namespace fs = std::filesystem;
+  fs::path tomlPath = args.empty() ? fs::path(".") : fs::path(args[0]);
+  if (fs::is_directory(tomlPath)) tomlPath /= "anxiety.toml";
+  fs::path baseDir = tomlPath.parent_path();
+  if (baseDir.empty()) baseDir = ".";
+  std::string tomlPathStr = tomlPath.string();
+
+  TomlDocument doc = parseAnxietyToml(tomlPathStr);
+
+  std::string id = doc.patch.requireString("id", tomlPathStr);
+  std::string name = doc.patch.requireString("name", tomlPathStr);
+  std::string description = doc.patch.getString("description", "");
+  std::string version = doc.patch.requireString("version", tomlPathStr);
+  std::vector<std::string> dependencies = doc.patch.getArray("dependencies");
+  std::string manifestRel = doc.patch.getString("manifest", "manifest.lua");
+
+  std::string prefix = prefixOpt.value_or("arm-none-eabi-");
+
+  PatchPackage package;
+  package.manifestSource = readFileText((baseDir / manifestRel).string());
+
+  for (const TomlTable &cf : doc.cFiles) {
+    std::vector<std::string> sources = cf.getArray("sources");
+    if (sources.empty()) fail(std::format("{}: a [[c_files]] entry needs a non-empty 'sources' array", tomlPathStr));
+    std::string outBin = cf.requireString("out", tomlPathStr);
+    std::string outSymbols = cf.requireString("symbols", tomlPathStr);
+    std::vector<std::string> includeDirs = cf.getArray("include_dirs");
+    std::vector<std::string> defines = cf.getArray("defines");
+
+    std::vector<std::string> absSources;
+    for (const std::string &s : sources) absSources.push_back((baseDir / s).string());
+    std::vector<std::string> absIncludeDirs;
+    for (const std::string &d : includeDirs) absIncludeDirs.push_back((baseDir / d).string());
+
+    CompiledModule module = compileCModule(absSources, prefix, defines, absIncludeDirs, keepBuildDir);
+    std::cout
+      << std::format("compiled {} ({} bytes), {} export(s), {} import(s) -> {}\n", outBin, module.blobBytes.size(), module.exportCount, module.importCount, outSymbols);
+
+    package.blobs[outBin] = std::move(module.blobBytes);
+    package.blobs[outSymbols] = std::vector<std::uint8_t>(module.symbolsLuaSource.begin(), module.symbolsLuaSource.end());
+  }
+
+  for (const TomlTable &b : doc.blobs) {
+    std::string blobName = b.requireString("name", tomlPathStr);
+    std::string blobPath = b.requireString("path", tomlPathStr);
+    package.blobs[blobName] = readFileBytes((baseDir / blobPath).string());
+  }
+
+  PatchMetadata metadata;
+  metadata.id = id;
+  metadata.name = name;
+  metadata.description = description;
+  metadata.version = version;
+  metadata.dependencies = dependencies;
+  package.metadata = std::move(metadata);
+
+  fs::path outPath = out ? fs::path(*out) : (baseDir / (id + ".anxp"));
+  package.saveToFile(outPath.string());
+
+  std::cout << std::format(
+    "wrote {} (id={}, version={}, manifest: {} bytes, {} blob(s), {} dependenc{})\n",
+    outPath.string(),
+    id,
+    version,
+    package.manifestSource.size(),
+    package.blobs.size(),
+    dependencies.size(),
+    dependencies.size() == 1 ? "y" : "ies"
+  );
+  return 0;
 }
 
 void printUsage() {
@@ -97,6 +560,30 @@ Usage:
   anxiety unpack  <patch.anxp> -o <dir>
   anxiety decrypt <firmware.enc> -o <out.bin> --pdkey <path> --unlock-key <value>
   anxiety encrypt <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value> --original <original.enc>
+
+  anxiety compile-c <source1.c> [source2.c ...] -o <out.bin> --symbols <out_symbols.lua>
+                  [--toolchain-prefix arm-none-eabi-] [--define NAME=VALUE ...]
+                  [--include-dir DIR ...] [--keep-build-dir]
+                  Compiles one or more C sources into a flat, position-independent
+                  blob suitable for pdfw.alloc + pdfw.write_bytes: no globals,
+                  statics, string literals or const array initializers are
+                  allowed (anything needing its own fixed address) -- only
+                  function arguments, locals, hardcoded numeric addresses, and
+                  FW_ADDR/FW_PTR/FW_CALL references (see modules/common/fw_api.h
+                  and docs/C_MODULES.md) to externally-resolved symbols.
+                  --symbols writes a Lua table with two fields: exports (every
+                  exported function's byte offset into the blob, to add to
+                  module_va) and imports (every FW_ADDR/FW_CALL reference, as
+                  {symbol, offset} -- see modules/common/c_module.lua, which
+                  resolves and patches these before the blob is written).
+
+  anxiety build [path to anxiety.toml, or its directory] [-o <out.anxp>]
+                  [--toolchain-prefix arm-none-eabi-] [--keep-build-dir]
+                  Builds a whole patch from one anxiety.toml: compiles every
+                  [[c_files]] entry (same as compile-c, run once per entry),
+                  packs those blobs plus every [[blobs]] entry and the manifest
+                  into one .anxp, and embeds the [patch] section (id/name/
+                  description/version/dependencies) as a Metadata record.
 
   anxiety pdos-extract <in.pdos> -o <out.bin> [--entry NAME]
                   Pulls one entry's raw bytes out of a .pdos zip (default entry: pdfw).
@@ -334,6 +821,8 @@ int main(int argc, char **argv) {
   try {
     if (command == "inspect") return cmdInspect(args);
     if (command == "apply") return cmdApply(args);
+    if (command == "compile-c") return cmdCompileC(args);
+    if (command == "build") return cmdBuild(args);
     if (command == "pack") return cmdPack(args);
     if (command == "unpack") return cmdUnpack(args);
     if (command == "decrypt") return cmdDecrypt(args);

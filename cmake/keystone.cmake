@@ -6,7 +6,6 @@ function(_recipe_keystone_system)
       find_package(keystone CONFIG QUIET)
     endif()
     if(TARGET keystone::keystone)
-      add_library(deps::keystone ALIAS keystone::keystone)
       return()
     endif()
   endif()
@@ -34,31 +33,20 @@ function(_recipe_keystone_source)
   endif()
   cl_set_version("${REF}")
 
-  cl_import_source(NAME keystone
+  set(SOURCE_OPTIONS
+    "CMAKE_POLICY_VERSION_MINIMUM=3.5"
+    "LLVM_TARGETS_TO_BUILD=ARM"
+    "BUILD_LIBS_ONLY=ON"
+    "KEYSTONE_BUILD_STATIC_RUNTIME=OFF"
+  )
+  if(CL_STATIC)
+    list(APPEND SOURCE_OPTIONS "BUILD_SHARED_LIBS=OFF" "KEYSTONE_BUILD_STATIC=ON")
+  endif()
+
+  cl_import_source(
+    NAME keystone
     REPO https://github.com/keystone-engine/keystone.git
     REF ${REF}
-    DOWNLOAD_ONLY)
-
-  set(CMAKE_POLICY_VERSION_MINIMUM "3.5" CACHE STRING "" FORCE)
-
-  set(LLVM_TARGETS_TO_BUILD "ARM" CACHE STRING "" FORCE)
-  set(BUILD_LIBS_ONLY ON CACHE BOOL "" FORCE)
-  set(KEYSTONE_BUILD_STATIC_RUNTIME OFF CACHE BOOL "" FORCE)
-  if(CL_STATIC)
-    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    set(KEYSTONE_BUILD_STATIC ON CACHE BOOL "" FORCE)
-  endif()
-  add_subdirectory("${CL_SOURCE_DIR}" "${CL_SOURCE_DIR}-build" EXCLUDE_FROM_ALL)
-
-  foreach(_t keystone::keystone keystone keystone_static)
-    if(TARGET ${_t})
-      get_target_property(_real ${_t} ALIASED_TARGET)
-      if(_real)
-        add_library(deps::keystone ALIAS ${_real})
-      else()
-        add_library(deps::keystone ALIAS ${_t})
-      endif()
-      break()
-    endif()
-  endforeach()
+    OPTIONS ${SOURCE_OPTIONS}
+  )
 endfunction()

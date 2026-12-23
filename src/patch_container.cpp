@@ -12,6 +12,7 @@ constexpr std::array<char, 4> magic = {'A', 'N', 'X', 'P'};
 constexpr std::uint16_t version = 1;
 constexpr std::uint8_t recordManifest = 1;
 constexpr std::uint8_t recordBlob = 2;
+constexpr std::uint8_t recordMetadata = 3;
 
 class FileReader {
 public:
@@ -68,6 +69,8 @@ public:
     return v;
   }
 
+  std::string readLenString() { return readString(readU32()); }
+
 private:
   std::string path_;
   std::FILE *f_ = nullptr;
@@ -108,6 +111,11 @@ public:
     writeBytes(b, 4);
   }
 
+  void writeLenString(const std::string &s) {
+    writeU32(static_cast<std::uint32_t>(s.size()));
+    writeBytes(s.data(), s.size());
+  }
+
 private:
   std::string path_;
   std::FILE *f_ = nullptr;
@@ -140,6 +148,16 @@ PatchPackage PatchPackage::loadFromFile(const std::string &path) {
       std::string name = r.readString(nameLen);
       std::uint32_t dataLen = r.readU32();
       package.blobs[name] = r.readBlob(dataLen);
+    } else if (kind == recordMetadata) {
+      PatchMetadata metadata;
+      metadata.id = r.readLenString();
+      metadata.name = r.readLenString();
+      metadata.description = r.readLenString();
+      metadata.version = r.readLenString();
+      std::uint16_t depCount = r.readU16();
+      metadata.dependencies.reserve(depCount);
+      for (std::uint16_t i = 0; i < depCount; ++i) metadata.dependencies.push_back(r.readLenString());
+      package.metadata = std::move(metadata);
     } else {
       throw PatchContainerError(std::format("'{}' has an unknown record kind ({})", path, kind));
     }
@@ -165,6 +183,16 @@ void PatchPackage::saveToFile(const std::string &path) const {
     w.writeBytes(name.data(), name.size());
     w.writeU32(static_cast<std::uint32_t>(data.size()));
     w.writeBytes(data.data(), data.size());
+  }
+
+  if (metadata) {
+    w.writeU8(recordMetadata);
+    w.writeLenString(metadata->id);
+    w.writeLenString(metadata->name);
+    w.writeLenString(metadata->description);
+    w.writeLenString(metadata->version);
+    w.writeU16(static_cast<std::uint16_t>(metadata->dependencies.size()));
+    for (const std::string &dep : metadata->dependencies) w.writeLenString(dep);
   }
 }
 

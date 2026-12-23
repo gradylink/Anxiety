@@ -1,0 +1,20 @@
+[patch]
+id = "menu_button"
+name = "Menu Button"
+description = "Ground-up reimplementation of the system menu with support for >6 menu items."
+version = "0.0.0"
+manifest = "manifest.lua"
+
+[[blobs]]
+name = "common/c_module.lua"
+path = "../common/c_module.lua"
+
+[[blobs]]
+name = "common/fw_symbols.lua"
+path = "../common/fw_symbols.lua"
+
+[[c_files]]
+sources = ["main.c"]
+out = "main.bin"
+symbols = "main_symbols.lua"
+include_dirs = ["../common"]

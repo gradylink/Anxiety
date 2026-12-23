@@ -1,7 +1,7 @@
 local M = {}
 
 local CAPABILITY_NAME = "menu_button"
-local CAPABILITY_VERSION = 1
+local CAPABILITY_VERSION = 8
 local MIN_FREE_SPACE = 64
 
 function M.add_menu_entry(opts)

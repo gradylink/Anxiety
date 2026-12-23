@@ -6,7 +6,6 @@ function(_recipe_capstone_system)
       find_package(capstone CONFIG QUIET)
     endif()
     if(TARGET capstone::capstone)
-      add_library(deps::capstone ALIAS capstone::capstone)
       return()
     endif()
   endif()
@@ -34,29 +33,20 @@ function(_recipe_capstone_source)
   endif()
   cl_set_version("${REF}")
 
-  cl_import_source(NAME capstone
+  set(SOURCE_OPTIONS
+    "CAPSTONE_ARCHITECTURE_DEFAULT=OFF"
+    "CAPSTONE_ARM_SUPPORT=ON"
+    "CAPSTONE_BUILD_TESTS=OFF"
+    "CAPSTONE_BUILD_CSTOOL=OFF"
+  )
+  if(CL_STATIC)
+    list(APPEND SOURCE_OPTIONS "CAPSTONE_BUILD_SHARED_LIBS=OFF")
+  endif()
+
+  cl_import_source(
+    NAME capstone
     REPO https://github.com/capstone-engine/capstone.git
     REF ${REF}
-    DOWNLOAD_ONLY)
-
-  set(CAPSTONE_ARCHITECTURE_DEFAULT OFF CACHE BOOL "" FORCE)
-  set(CAPSTONE_ARM_SUPPORT ON CACHE BOOL "" FORCE)
-  set(CAPSTONE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
-  if(CL_STATIC)
-    set(CAPSTONE_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-  endif()
-  add_subdirectory("${CL_SOURCE_DIR}" "${CL_SOURCE_DIR}-build" EXCLUDE_FROM_ALL)
-
-  foreach(_t capstone::capstone capstone-static capstone-shared capstone)
-    if(TARGET ${_t})
-      get_target_property(_real ${_t} ALIASED_TARGET)
-      if(_real)
-        add_library(deps::capstone ALIAS ${_real})
-      else()
-        add_library(deps::capstone ALIAS ${_t})
-      endif()
-      break()
-    endif()
-  endforeach()
+    OPTIONS ${SOURCE_OPTIONS}
+  )
 endfunction()

@@ -1,0 +1,41 @@
+function(_recipe_tomlplusplus_system)
+  if(NOT CMAKE_CROSSCOMPILING)
+    if(CL_REQ_VERSION)
+      find_package(tomlplusplus ${CL_REQ_VERSION} CONFIG QUIET)
+    else()
+      find_package(tomlplusplus CONFIG QUIET)
+    endif()
+    if(TARGET tomlplusplus::tomlplusplus)
+      return()
+    endif()
+  endif()
+  cl_format_pkgconfig_req("tomlplusplus" "${CL_VERSION_REQ}" PKG_SPEC)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(tomlplusplus IMPORTED_TARGET GLOBAL ${PKG_SPEC})
+  endif()
+endfunction()
+
+function(_recipe_tomlplusplus_package)
+  if(CL_PACKAGE_MANAGER STREQUAL "apt")
+    set(CL_PACKAGE_NAME "libtomlplusplus-dev" PARENT_SCOPE)
+  elseif(CL_PACKAGE_MANAGER STREQUAL "pacman")
+    set(CL_PACKAGE_NAME "tomlplusplus" PARENT_SCOPE)
+  elseif(CL_PACKAGE_MANAGER STREQUAL "brew")
+    set(CL_PACKAGE_NAME "tomlplusplus" PARENT_SCOPE)
+  endif()
+endfunction()
+
+function(_recipe_tomlplusplus_source)
+  set(REF "v3.4.0")
+  if(CL_REQ_VERSION)
+    set(REF "v${CL_REQ_VERSION}")
+  endif()
+  cl_set_version("${REF}")
+
+  cl_import_source(
+    NAME tomlplusplus
+    REPO https://github.com/marzer/tomlplusplus.git
+    REF ${REF}
+  )
+endfunction()

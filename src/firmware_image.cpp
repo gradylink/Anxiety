@@ -137,7 +137,19 @@ std::uint32_t FirmwareImage::allocate(std::size_t byteCount, std::size_t alignme
     throw FirmwareImageError(std::format("free-space range {:#x}..{:#x} is outside the loaded image", aligned, static_cast<std::uint32_t>(end)));
 
   freeSpaceCursor_ = static_cast<std::uint32_t>(end);
+  reserve(aligned, byteCount);
   return aligned;
+}
+
+void FirmwareImage::reserve(std::uint32_t va, std::size_t length) {
+  reservedRanges_.emplace_back(va, static_cast<std::uint32_t>(va + length));
+}
+
+bool FirmwareImage::isReserved(std::uint32_t va) const {
+  for (const auto &[start, end] : reservedRanges_) {
+    if (va >= start && va < end) return true;
+  }
+  return false;
 }
 
 } // namespace anxiety

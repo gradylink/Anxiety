@@ -50,6 +50,9 @@ public:
   std::uint32_t allocate(std::size_t byteCount, std::size_t alignment = 4);
   std::uint32_t freeSpaceCursor() const { return freeSpaceCursor_; }
 
+  void reserve(std::uint32_t va, std::size_t length);
+  bool isReserved(std::uint32_t va) const;
+
 private:
   std::vector<std::uint8_t> bytes_;
   std::uint32_t baseVa_;
@@ -57,6 +60,7 @@ private:
   std::optional<std::uint32_t> freeSpaceStart_;
   std::optional<std::uint32_t> freeSpaceEnd_;
   std::uint32_t freeSpaceCursor_ = 0;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> reservedRanges_;
 };
 
 } // namespace anxiety

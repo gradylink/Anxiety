@@ -4,6 +4,7 @@
 #include "anxiety/disasm.hpp"
 #include "anxiety/firmware_image.hpp"
 #include "anxiety/patch_container.hpp"
+#include "anxiety/patch_log.hpp"
 #include "anxiety/patch_registry.hpp"
 
 #include <functional>

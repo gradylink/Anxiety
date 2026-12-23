@@ -1,0 +1,239 @@
+-- Shared collection of symbols that may be needed in multiple patches, intended for use with the C API.
+
+local M = {}
+
+local function memoize(finder)
+    local cache = nil
+    local done = false
+    return function()
+        if not done then
+            cache = finder()
+            done = true
+        end
+        return cache
+    end
+end
+
+local SYMBOL_GROUPS = {}
+
+local function register_group(finder, functions, datas)
+    local get = memoize(finder)
+    for _, name in ipairs(functions or {}) do
+        SYMBOL_GROUPS[name] = { get = get, is_function = true }
+    end
+    for _, name in ipairs(datas or {}) do
+        SYMBOL_GROUPS[name] = { get = get, is_function = false }
+    end
+    return get
+end
+
+local function branch_target(insn)
+    local imm = string.match(insn.op_str, "#(0x%x+)$")
+    if not imm then return nil end
+    return tonumber(imm)
+end
+
+local function literal_pool_value(insn)
+    local imm = tonumber(string.match(insn.op_str, "#(0x%x+)"))
+    if not imm then return nil end
+    local base = (insn.address - (insn.address % 4)) + 4
+    return pdfw.read_u32(base + imm)
+end
+
+
+local function find_debug_log_serial()
+    local WRAPPER_PATTERN = { "ldr r3, [pc, #?]", "mov r1, r0", "ldr r0, [r3]", "b.w ?" }
+    local matches = pdfw.find_instructions(WRAPPER_PATTERN)
+    local good = {}
+    for _, va in ipairs(matches) do
+        local insns = pdfw.disasm(va, 10)
+        local target = branch_target(insns[4])
+        if target then
+            local t = pdfw.disasm(target, 8)
+            if t[1].mnemonic == "push" and t[1].op_str == "{r4, r5, r6, lr}"
+                and t[2].mnemonic == "mov" and t[2].op_str == "r6, r1"
+                and t[3].mnemonic == "mov" and t[3].op_str == "r5, r0"
+                and t[4].mnemonic == "cbz"
+            then
+                table.insert(good, va)
+            end
+        end
+    end
+    if #good == 0 then
+        error("could not find Debug_LogSerial -- this patch may not match your firmware build")
+    end
+    if #good > 1 then
+        error(string.format("Debug_LogSerial is ambiguous (%d matches)", #good))
+    end
+    return { Debug_LogSerial = good[1] }
+end
+
+register_group(find_debug_log_serial, { "Debug_LogSerial" }, {})
+
+local function find_render_frame_symbols()
+    local entry_matches = pdfw.find_instructions({
+        "push.w {r4, r5, r6, r7, r8, sb, sl, fp, lr}",
+        "vpush {d8}",
+        "sub sp, #0x9c",
+    })
+    if #entry_matches == 0 then
+        error("could not find SystemMenu_RenderFrame's entry -- this patch may not match your firmware build")
+    end
+    if #entry_matches > 1 then
+        error(string.format("SystemMenu_RenderFrame's entry is ambiguous (%d matches)", #entry_matches))
+    end
+    local render_frame_va = entry_matches[1]
+
+    local entry = pdfw.disasm(render_frame_va, 0x70)
+    local menu_icon_row_flags_addr = nil
+    local is_button_held_va = nil
+    for i, ins in ipairs(entry) do
+        if ins.mnemonic == "ldr" and ins.op_str:match("^r4, %[pc") then
+            menu_icon_row_flags_addr = literal_pool_value(ins)
+        end
+        if ins.mnemonic == "movs" and ins.op_str == "r0, #0x10" and entry[i + 1] and entry[i + 1].mnemonic == "bl" then
+            is_button_held_va = branch_target(entry[i + 1])
+        end
+    end
+    local menu_close_flag_addr = literal_pool_value(entry[4])
+    local check_prereq_va = branch_target(entry[5])
+    local stop_icon_animation_va = branch_target(entry[8])
+    local start_close_transition_va = branch_target(entry[10])
+    local menu_transition_phase_addr = literal_pool_value(entry[32])
+
+    local vdiv_matches = pdfw.find_instructions({ "vdiv.f32 s0, s0, s15" })
+    table.sort(vdiv_matches)
+    local block_va = nil
+    for _, va in ipairs(vdiv_matches) do
+        if va > render_frame_va and va < render_frame_va + 0x400 then
+            block_va = va
+            break
+        end
+    end
+    if not block_va then
+        error(
+            "could not find SystemMenu_RenderFrame's ctx/transition-draw block -- this patch may not match your firmware build")
+    end
+    local blk = pdfw.disasm(block_va, 0xd0)
+
+    local get_current_context_va = branch_target(blk[3])
+    local menu_toast_mode_addr = literal_pool_value(blk[4])
+    local menu_slide_position_addr = literal_pool_value(blk[27])
+    local menu_bg_panel_descriptor_addr = literal_pool_value(blk[29])
+    local menu_panel_x_base_addr = literal_pool_value(blk[35])
+    local draw_bitmap_with_offset_va = branch_target(blk[38])
+    local fill_rect_with_offset_va = branch_target(blk[62])
+
+    local polygon_setup_matches = pdfw.find_instructions({
+        "ldr r3, [pc, #?]",
+        "str r4, [sp, #0x7c]",
+        "ldrsh.w r3, [r3]",
+        "str r4, [sp]",
+        "str r3, [sp, #0x80]",
+        "mov.w r3, #0x3e8",
+        "str r4, [sp, #0x94]",
+        "strd r7, r3, [sp, #0x84]",
+        "strd r7, r3, [sp, #0x8c]",
+        "movs r3, #1",
+    })
+    if #polygon_setup_matches == 0 then
+        error(
+            "could not find the diagonal-quad polygon-draw setup -- this patch may not match your firmware build")
+    end
+    if #polygon_setup_matches > 1 then
+        error(string.format("the diagonal-quad polygon-draw setup is ambiguous (%d matches)", #polygon_setup_matches))
+    end
+    local polygon_setup = pdfw.disasm(polygon_setup_matches[1], 0x20)
+    local icon_row_slide_position_addr = literal_pool_value(polygon_setup[1])
+    local draw_polygon_with_offset_va = branch_target(polygon_setup[11])
+
+    local scanline_setup_matches = pdfw.find_instructions({
+        "ldm.w r6, {r0, r1, r2, r3}",
+        "stm.w r7, {r0, r1, r2, r3}",
+        "movs r3, #1",
+        "mov r2, r4",
+        "add r0, sp, #0x40",
+        "strd sb, r3, [sp]",
+        "movs r3, #4",
+        "ldr.w r1, [r8]",
+    })
+    if #scanline_setup_matches == 0 then
+        error(
+            "could not find the diagonal-quad outline draw call -- this patch may not match your firmware build")
+    end
+    if #scanline_setup_matches > 1 then
+        error(string.format("the diagonal-quad outline draw call is ambiguous (%d matches)", #scanline_setup_matches))
+    end
+    local scanline_setup = pdfw.disasm(scanline_setup_matches[1], 0x20)
+    local scanline_polygon_fill_va = branch_target(scanline_setup[9])
+
+    if not (menu_close_flag_addr and check_prereq_va and stop_icon_animation_va
+            and start_close_transition_va and menu_icon_row_flags_addr and is_button_held_va
+            and get_current_context_va and menu_toast_mode_addr
+            and menu_slide_position_addr and menu_bg_panel_descriptor_addr
+            and menu_panel_x_base_addr and draw_bitmap_with_offset_va
+            and fill_rect_with_offset_va and menu_transition_phase_addr
+            and icon_row_slide_position_addr and draw_polygon_with_offset_va
+            and scanline_polygon_fill_va)
+    then
+        error(
+            "SystemMenu_RenderFrame's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        render_frame_va = render_frame_va,
+        SystemMenu_CheckPrereq = check_prereq_va,
+        StopIconAnimation = stop_icon_animation_va,
+        SystemMenu_StartCloseTransition = start_close_transition_va,
+        IsButtonHeld = is_button_held_va,
+        Graphics_GetCurrentContext = get_current_context_va,
+        Graphics_DrawBitmap_WithOffsetAndContext = draw_bitmap_with_offset_va,
+        Graphics_FillRect_WithOffsetAndContext = fill_rect_with_offset_va,
+        Graphics_DrawPolygon_WithOffsetAndContext = draw_polygon_with_offset_va,
+        Graphics_ScanlinePolygonFill = scanline_polygon_fill_va,
+        g_menuCloseFlag = menu_close_flag_addr,
+        g_menuIconRowFlags = menu_icon_row_flags_addr,
+        g_menuToastMode = menu_toast_mode_addr,
+        g_menuSlidePosition = menu_slide_position_addr,
+        g_menuBgPanelDescriptor = menu_bg_panel_descriptor_addr,
+        g_menuPanelXBase = menu_panel_x_base_addr,
+        g_menuTransitionPhase = menu_transition_phase_addr,
+        g_iconRowSlidePosition = icon_row_slide_position_addr,
+    }
+end
+
+local get_render_frame_symbols = register_group(find_render_frame_symbols,
+    {
+        "SystemMenu_CheckPrereq",
+        "StopIconAnimation",
+        "SystemMenu_StartCloseTransition",
+        "IsButtonHeld",
+        "Graphics_GetCurrentContext",
+        "Graphics_DrawBitmap_WithOffsetAndContext",
+        "Graphics_FillRect_WithOffsetAndContext",
+        "Graphics_DrawPolygon_WithOffsetAndContext",
+        "Graphics_ScanlinePolygonFill",
+    },
+    {
+        "render_frame_va",
+        "g_menuCloseFlag",
+        "g_menuIconRowFlags",
+        "g_menuToastMode",
+        "g_menuSlidePosition",
+        "g_menuBgPanelDescriptor",
+        "g_menuPanelXBase",
+        "g_menuTransitionPhase",
+        "g_iconRowSlidePosition",
+    }
+)
+
+function M.resolve(symbol)
+    local group = SYMBOL_GROUPS[symbol]
+    if not group then return nil end
+    local value = group.get()[symbol]
+    if not value then return nil end
+    if group.is_function then return value | 1 end
+    return value
+end
+
+return M

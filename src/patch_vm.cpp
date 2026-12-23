@@ -461,6 +461,15 @@ void PatchVm::registerApi() {
 }
 
 void PatchVm::run() {
+  if (package_.metadata && !package_.metadata->dependencies.empty()) {
+    std::optional<PatchLog> log = PatchLog::find(image_);
+    for (const std::string &dep : package_.metadata->dependencies) {
+      if (!log || !log->contains(dep)) {
+        throw PatchVmError(std::format("patch '{}' depends on '{}', which has not been applied to this firmware yet -- apply it first", package_.metadata->id, dep));
+      }
+    }
+  }
+
   if (luaL_loadstring(lua_, package_.manifestSource.c_str()) != LUA_OK) {
     std::string message = lua_tostring(lua_, -1);
     lua_pop(lua_, 1);
@@ -470,6 +479,11 @@ void PatchVm::run() {
     std::string message = lua_tostring(lua_, -1);
     lua_pop(lua_, 1);
     throw PatchVmError(std::format("manifest script failed: {}", message));
+  }
+
+  if (package_.metadata) {
+    PatchLog log = PatchLog::ensure(image_, PatchLog::entrySize(*package_.metadata));
+    log.append(*package_.metadata);
   }
 }
 

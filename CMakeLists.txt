@@ -19,6 +19,7 @@ endif()
 add_library(anxiety STATIC
   src/firmware_image.cpp
   src/patch_container.cpp
+  src/patch_log.cpp
   src/patch_registry.cpp
   src/patch_vm.cpp
   src/pattern.cpp
@@ -53,5 +54,7 @@ if(ANXIETY_BUILD_CLI)
   )
   target_link_libraries(anxiety-cli PRIVATE anxiety::anxiety)
   cl_add_dep(anxiety-cli miniz VERSION "3.1.2" PRIVATE STATIC)
+  cl_add_recipe(tomlplusplus ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tomlplusplus.cmake)
+  cl_add_dep(anxiety-cli tomlplusplus PRIVATE)
   set_target_properties(anxiety-cli PROPERTIES OUTPUT_NAME "anxiety")
 endif()
