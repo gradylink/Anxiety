@@ -6,7 +6,7 @@ void menu_render_frame(void) {
   uint8_t *closeFlag = FW_PTR(uint8_t *, g_menuCloseFlag);
   int32_t bHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonB);
 
-  if (checkFailed != 0 || (*closeFlag != 0 && bHeld == 0)) {
+  if (checkFailed != 0 || *closeFlag != 0 || bHeld != 0) {
     FW_CALL(void, (void), StopIconAnimation);
     FW_CALL(void, (uint32_t), SystemMenu_StartCloseTransition, 1);
     *closeFlag = 0;
@@ -19,6 +19,7 @@ void menu_render_frame(void) {
   int16_t panelXBase = *FW_PTR(int16_t *, g_menuPanelXBase);
   uint8_t *bgDescriptor = FW_PTR(uint8_t *, g_menuBgPanelDescriptor);
   uint32_t bgBitmapHandle = *(uint32_t *)(bgDescriptor + 0x38);
+  int16_t iconRowSlide = *FW_PTR(int16_t *, g_iconRowSlidePosition);
 
   FW_CALL(
     void,
@@ -34,10 +35,13 @@ void menu_render_frame(void) {
   );
 
   if (transitionPhase == 0) {
+    FW_CALL(void, (void *, int32_t, float), SystemMenu_DimOverlay, ctx, 200, 0.5f);
+
     FW_CALL(void, (void *, int32_t, int32_t, int32_t, int32_t, uint32_t), Graphics_FillRect_WithOffsetAndContext, ctx, (int32_t)panelXBase + 200, 0, 200, 0xf0, 1);
     FW_CALL(void, (void *, int32_t, int32_t, int32_t, int32_t, uint32_t), Graphics_FillRect_WithOffsetAndContext, ctx, (int32_t)panelXBase + 200, 0, 2, 0xf0, 0);
   } else {
-    int16_t iconRowSlide = *FW_PTR(int16_t *, g_iconRowSlidePosition);
+    float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
+    FW_CALL(void, (void *, int32_t, float), SystemMenu_DimOverlay, ctx, 400, liveDimIntensity);
 
     // No const array support yet
     int32_t quad[8];

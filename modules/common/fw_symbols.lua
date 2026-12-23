@@ -70,6 +70,40 @@ end
 
 register_group(find_debug_log_serial, { "Debug_LogSerial" }, {})
 
+local function find_dim_overlay()
+    local matches = pdfw.find_instructions({
+        "vmov.f32 s0, #5.000000e-01",
+        "movs r1, #0xc8",
+    })
+    if #matches == 0 then
+        error(
+            "could not find SystemMenu_DimOverlay's idle-state call site -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_DimOverlay's idle-state call site is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 0x20)
+    local dim_overlay_va = nil
+    local dim_intensity_addr = nil
+    for _, ins in ipairs(insns) do
+        if not dim_overlay_va and ins.mnemonic == "bl" then
+            dim_overlay_va = branch_target(ins)
+        end
+        if not dim_intensity_addr and ins.mnemonic == "ldr" and ins.op_str:match("^r7, %[pc") then
+            dim_intensity_addr = literal_pool_value(ins)
+        end
+    end
+    if not dim_overlay_va then
+        error("could not find the bl to SystemMenu_DimOverlay following its idle-state call site setup")
+    end
+    if not dim_intensity_addr then
+        error("could not find the live dim-intensity read following SystemMenu_DimOverlay's idle-state call site")
+    end
+    return { SystemMenu_DimOverlay = dim_overlay_va, g_menuDimIntensity = dim_intensity_addr }
+end
+
+register_group(find_dim_overlay, { "SystemMenu_DimOverlay" }, { "g_menuDimIntensity" })
+
 local function find_render_frame_symbols()
     local entry_matches = pdfw.find_instructions({
         "push.w {r4, r5, r6, r7, r8, sb, sl, fp, lr}",
