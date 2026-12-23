@@ -356,6 +356,93 @@ register_group(find_clock_battery_symbols,
     }
 )
 
+local function find_menu_item_list_symbols()
+    local MENU_ITEM_LIST_PROLOGUE = {
+        "ldr r3, [pc, #?]",
+        "vmov s17, r0",
+        "mov.w fp, #0",
+        "str r3, [sp, #0x34]",
+        "movs r6, #5",
+        "ldr r3, [pc, #?]",
+        "str r3, [sp, #0x30]",
+        "ldr r3, [pc, #?]",
+        "ldrb r3, [r3]",
+        "cmp fp, r3",
+    }
+    local matches = pdfw.find_instructions(MENU_ITEM_LIST_PROLOGUE)
+    if #matches == 0 then
+        error(
+            "could not find the menu-item-list draw loop's prologue -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the menu-item-list draw loop's prologue is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 0x1a0)
+
+    local pre = pdfw.disasm(matches[1] - 10, 16)
+
+    local row_x_cache_addr = literal_pool_value(insns[1])
+    local item_label_ptrs_addr = literal_pool_value(insns[6])
+    local item_count_addr = literal_pool_value(insns[8])
+    local dynamic_boundary_addr = literal_pool_value(insns[69])
+    local item_list_ptr_addr = literal_pool_value(insns[73])
+    local default_font_addr = literal_pool_value(insns[98])
+    local checkmark_checked_addr = literal_pool_value(insns[142])
+    local checkmark_unchecked_addr = literal_pool_value(insns[143])
+    local active_icon_image_va = branch_target(pre[1])
+    local active_icon_ctx_va = branch_target(pre[3])
+
+    if not (insns[69].mnemonic == "ldr" and insns[69].op_str:match("^r3, %[pc")
+            and insns[73].mnemonic == "ldr" and insns[73].op_str:match("^r3, %[pc")
+            and insns[98].mnemonic == "ldrge" and insns[98].op_str:match("^r3, %[pc")
+            and insns[142].mnemonic == "ldrgt" and insns[142].op_str:match("^r1, %[pc")
+            and insns[143].mnemonic == "ldrle" and insns[143].op_str:match("^r1, %[pc")
+            and pre[1].mnemonic == "bl" and pre[2].mnemonic == "str" and pre[2].op_str == "r0, [sp, #0x38]"
+            and pre[3].mnemonic == "bl")
+    then
+        error(
+            "the menu-item-list draw loop's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    if not (row_x_cache_addr and item_label_ptrs_addr and item_count_addr
+            and dynamic_boundary_addr and item_list_ptr_addr and default_font_addr
+            and checkmark_checked_addr and checkmark_unchecked_addr
+            and active_icon_image_va and active_icon_ctx_va)
+    then
+        error("could not resolve one or more menu-item-list globals -- this patch may not match your firmware build")
+    end
+
+    return {
+        g_menuItemRowXCache = row_x_cache_addr,
+        g_menuItemLabelPtrs = item_label_ptrs_addr,
+        g_menuItemCount = item_count_addr,
+        g_iconDynamicBoundary = dynamic_boundary_addr,
+        g_menuItemListPtr = item_list_ptr_addr,
+        g_menuDefaultListFont = default_font_addr,
+        g_checkmarkIconChecked = checkmark_checked_addr,
+        g_checkmarkIconUnchecked = checkmark_unchecked_addr,
+        GetActiveIconImageOrDefault = active_icon_image_va,
+        GetActiveIconContextOrDefault = active_icon_ctx_va,
+    }
+end
+
+register_group(find_menu_item_list_symbols,
+    {
+        "GetActiveIconImageOrDefault",
+        "GetActiveIconContextOrDefault",
+    },
+    {
+        "g_menuItemRowXCache",
+        "g_menuItemLabelPtrs",
+        "g_menuItemCount",
+        "g_iconDynamicBoundary",
+        "g_menuItemListPtr",
+        "g_menuDefaultListFont",
+        "g_checkmarkIconChecked",
+        "g_checkmarkIconUnchecked",
+    }
+)
+
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]
     if not group then return nil end

@@ -25,11 +25,13 @@ void menu_render_frame(void) {
 
   FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, bgBitmapHandle, 0, 0, 0, 0, 0);
 
+  const int32_t borderWidth = 2;
+  const int32_t availableWidth = 200 - borderWidth;
   if (transitionPhase == 0) {
     dimOverlay(ctx, 200, 0.5f);
 
-    fillRect(ctx, (int32_t)panelXBase + 200, 0, 200, 0xf0, kColorWhite);
-    fillRect(ctx, (int32_t)panelXBase + 200, 0, 2, 0xf0, kColorBlack);
+    fillRect(ctx, 200, 0, 200, 240, kColorWhite);
+    fillRect(ctx, 200, 0, borderWidth, 240, kColorBlack);
   } else {
     float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
     dimOverlay(ctx, 400, liveDimIntensity);
@@ -50,76 +52,137 @@ void menu_render_frame(void) {
 
   uint8_t iconRowFlags = *FW_PTR(uint8_t *, g_menuIconRowFlags);
 
-  // clock
-  if ((iconRowFlags & 0x24) != 0) {
+  // menu items
+  if ((iconRowFlags & 0x22) != 0) {
     DrawTextFn drawText = FW_PTR(DrawTextFn, Graphics_DrawText);
     StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
-    FormatStringBufferFn formatStringBuffer = FW_PTR(FormatStringBufferFn, FormatStringBuffer);
 
-    int32_t clockX = (int32_t)iconRowSlide + 14;
-    fillRect(ctx, clockX, 0xd7, 0x3a, 0x14, kColorWhite);
+    uint8_t rowCount = *FW_PTR(uint8_t *, g_menuItemCount);
+    uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
+    char **labelPtrs = FW_PTR(char **, g_menuItemLabelPtrs);
+    void *activeFont = FW_CALL(void *, (void *), GetActiveIconImageOrDefault, ctx);
+    void *defaultListFont = *FW_PTR(void **, g_menuDefaultListFont);
+    void *checkedIcon = *FW_PTR(void **, g_checkmarkIconChecked);
+    void *uncheckedIcon = *FW_PTR(void **, g_checkmarkIconUnchecked);
 
-    uint8_t timeBuf[24];
-    FW_CALL(void, (void *), SystemMenu_GetTime, timeBuf);
-    uint8_t hour = timeBuf[5];
-    uint8_t minute = timeBuf[6];
-    uint8_t second = timeBuf[7];
+    uint32_t listDescriptor = *FW_PTR(uint32_t *, g_menuItemListPtr);
+    uint32_t itemsArrayBase = *(uint32_t *)listDescriptor;
 
-    int32_t colonBlinkOn = (second & 1) == 0;
+    const int32_t itemMargin = 15;
+    const int32_t itemPadding = 10;
+    const int32_t itemX = (200 + panelXBase) + borderWidth + itemMargin;
+    const int32_t itemWidth = (availableWidth - (2 * itemMargin)) + 2 * itemPadding;
 
-    int32_t hour12 = (int32_t)hour % 12;
-    if (hour12 == 0) hour12 = 12;
+    int32_t itemY = 5;
+    int32_t i;
+    for (i = 0; i < (int32_t)rowCount; i++) {
+      fillRect(ctx, itemX - itemPadding, itemY - 2, itemWidth, 29, kColorWhite);
 
-    char textBuf[8];
-    void *font = *FW_PTR(void **, g_statusBarFontHandle);
-    void *hourFmt = FW_PTR(void *, g_hourFormatStr);
-    formatStringBuffer(textBuf, 8, hourFmt, hour12);
-    int32_t hourLen = strLen(textBuf);
-    int32_t hourWidth = drawText(ctx, font, textBuf, hourLen, kASCIIEncoding, clockX, 0xd7, 0, 1, 0, kWrapClip);
+      char *label = labelPtrs[i];
+      if (label != (char *)0) {
+        void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
+        int32_t labelLen = strLen(label);
+        drawText(ctx, font, label, labelLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
+      }
 
-    if (colonBlinkOn) {
-      void *colonStr = FW_PTR(void *, g_colonStr);
-      FW_CALL(void, (void *, void *), StrCopy, textBuf, colonStr);
-      int32_t colonLen = strLen(textBuf);
-      int32_t colonX = clockX + hourWidth + 3;
-      font = *FW_PTR(void **, g_statusBarFontHandle);
-      drawText(ctx, font, textBuf, colonLen, kASCIIEncoding, colonX, 0xd7, 0, 1, 0, kWrapClip);
+      if (i < (int32_t)realItemCount) {
+        uint32_t itemPtr = *(uint32_t *)(itemsArrayBase + (uint32_t)i * 4);
+        uint8_t itemType = *(uint8_t *)itemPtr;
+        if (itemType == 1) {
+          int32_t checkState = *(int32_t *)(itemPtr + 0xc);
+          void *icon = (checkState > 0) ? checkedIcon : uncheckedIcon;
+          FW_CALL(
+            void,
+            (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
+            Graphics_DrawBitmap_WithOffsetAndContext,
+            ctx,
+            (uint32_t)icon,
+            itemX + 154,
+            itemY + 3,
+            0,
+            0,
+            0
+          );
+        }
+      }
+
+      itemY += 31;
     }
-
-    void *minFmt = FW_PTR(void *, g_minuteFormatStr);
-    formatStringBuffer(textBuf, 8, minFmt, (int32_t)minute);
-    int32_t minLen = strLen(textBuf);
-    int32_t minX = clockX + hourWidth + 8;
-    font = *FW_PTR(void **, g_statusBarFontHandle);
-    drawText(ctx, font, textBuf, minLen, kASCIIEncoding, minX, 0xd7, 0, 1, 0, kWrapClip);
   }
 
-  if ((iconRowFlags & 0x28) != 0) {
-    int32_t batteryBgX = (int32_t)iconRowSlide + 0x4d;
-    fillRect(ctx, batteryBgX, 0xd7, 0x7d, 0x19, kColorWhite);
+  {
+    // clock
+    if ((iconRowFlags & 0x24) != 0) {
+      DrawTextFn drawText = FW_PTR(DrawTextFn, Graphics_DrawText);
+      StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
+      FormatStringBufferFn formatStringBuffer = FW_PTR(FormatStringBufferFn, FormatStringBuffer);
 
-    uint32_t batteryIconValue = *FW_PTR(uint32_t *, g_batteryIconHandle);
-    float batteryRawPercent = FW_CALL(float, (void), SystemMenu_GetBatteryPercent);
-    union {
-      float f;
-      int32_t i;
-    } batteryPctUnion;
-    batteryPctUnion.f = batteryRawPercent / 100.0f;
-    float batteryPct = batteryPctUnion.f;
-    int32_t batteryPctBits = batteryPctUnion.i;
-    int32_t batteryIconX = (int32_t)iconRowSlide + 0xca;
+      int32_t clockX = (int32_t)iconRowSlide + 14;
+      fillRect(ctx, clockX, 215, 58, 20, kColorWhite);
 
-    FW_CALL(
-      void,
-      (void *, int32_t, int32_t, int32_t, float, uint32_t, int32_t),
-      SystemMenu_DrawScrollingIconLabel,
-      ctx,
-      batteryIconX,
-      0xd9,
-      batteryPctBits,
-      batteryPct,
-      batteryIconValue,
-      0
-    );
+      uint8_t timeBuf[24];
+      FW_CALL(void, (void *), SystemMenu_GetTime, timeBuf);
+      uint8_t hour = timeBuf[5];
+      uint8_t minute = timeBuf[6];
+      uint8_t second = timeBuf[7];
+
+      int32_t colonBlinkOn = (second & 1) == 0;
+
+      int32_t hour12 = (int32_t)hour % 12;
+      if (hour12 == 0) hour12 = 12;
+
+      char textBuf[8];
+      void *font = *FW_PTR(void **, g_statusBarFontHandle);
+      void *hourFmt = FW_PTR(void *, g_hourFormatStr);
+      formatStringBuffer(textBuf, 8, hourFmt, hour12);
+      int32_t hourLen = strLen(textBuf);
+      int32_t hourWidth = drawText(ctx, font, textBuf, hourLen, kASCIIEncoding, clockX, 215, 0, 1, 0, kWrapClip);
+
+      if (colonBlinkOn) {
+        void *colonStr = FW_PTR(void *, g_colonStr);
+        FW_CALL(void, (void *, void *), StrCopy, textBuf, colonStr);
+        int32_t colonLen = strLen(textBuf);
+        int32_t colonX = clockX + hourWidth + 3;
+        font = *FW_PTR(void **, g_statusBarFontHandle);
+        drawText(ctx, font, textBuf, colonLen, kASCIIEncoding, colonX, 215, 0, 1, 0, kWrapClip);
+      }
+
+      void *minFmt = FW_PTR(void *, g_minuteFormatStr);
+      formatStringBuffer(textBuf, 8, minFmt, (int32_t)minute);
+      int32_t minLen = strLen(textBuf);
+      int32_t minX = clockX + hourWidth + 8;
+      font = *FW_PTR(void **, g_statusBarFontHandle);
+      drawText(ctx, font, textBuf, minLen, kASCIIEncoding, minX, 215, 0, 1, 0, kWrapClip);
+    }
+
+    // battery
+    if ((iconRowFlags & 0x28) != 0) {
+      int32_t batteryBgX = (int32_t)iconRowSlide + 77;
+      fillRect(ctx, batteryBgX, 215, 125, 25, kColorWhite);
+
+      uint32_t batteryIconValue = *FW_PTR(uint32_t *, g_batteryIconHandle);
+      float batteryRawPercent = FW_CALL(float, (void), SystemMenu_GetBatteryPercent);
+      union {
+        float f;
+        int32_t i;
+      } batteryPctUnion;
+      batteryPctUnion.f = batteryRawPercent / 100.0f;
+      float batteryPct = batteryPctUnion.f;
+      int32_t batteryPctBits = batteryPctUnion.i;
+      int32_t batteryIconX = (int32_t)iconRowSlide + 202;
+
+      FW_CALL(
+        void,
+        (void *, int32_t, int32_t, int32_t, float, uint32_t, int32_t),
+        SystemMenu_DrawScrollingIconLabel,
+        ctx,
+        batteryIconX,
+        217,
+        batteryPctBits,
+        batteryPct,
+        batteryIconValue,
+        0
+      );
+    }
   }
 }
