@@ -13,6 +13,9 @@ void menu_render_frame(void) {
     return;
   }
 
+  FillRectFn fillRect = FW_PTR(FillRectFn, Graphics_FillRect_WithOffsetAndContext);
+  DimOverlayFn dimOverlay = FW_PTR(DimOverlayFn, SystemMenu_DimOverlay);
+
   void *ctx = FW_CALL(void *, (void), Graphics_GetCurrentContext);
   int8_t transitionPhase = *FW_PTR(int8_t *, g_menuTransitionPhase);
   int16_t panelXBase = *FW_PTR(int16_t *, g_menuPanelXBase);
@@ -23,13 +26,13 @@ void menu_render_frame(void) {
   FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, bgBitmapHandle, 0, 0, 0, 0, 0);
 
   if (transitionPhase == 0) {
-    FW_CALL(void, (void *, int32_t, float), SystemMenu_DimOverlay, ctx, 200, 0.5f);
+    dimOverlay(ctx, 200, 0.5f);
 
-    FW_CALL(void, (void *, int32_t, int32_t, int32_t, int32_t, uint32_t), Graphics_FillRect_WithOffsetAndContext, ctx, (int32_t)panelXBase + 200, 0, 200, 0xf0, 1);
-    FW_CALL(void, (void *, int32_t, int32_t, int32_t, int32_t, uint32_t), Graphics_FillRect_WithOffsetAndContext, ctx, (int32_t)panelXBase + 200, 0, 2, 0xf0, 0);
+    fillRect(ctx, (int32_t)panelXBase + 200, 0, 200, 0xf0, kColorWhite);
+    fillRect(ctx, (int32_t)panelXBase + 200, 0, 2, 0xf0, kColorBlack);
   } else {
     float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
-    FW_CALL(void, (void *, int32_t, float), SystemMenu_DimOverlay, ctx, 400, liveDimIntensity);
+    dimOverlay(ctx, 400, liveDimIntensity);
 
     // No const array support yet
     int32_t quad[8];
@@ -42,15 +45,19 @@ void menu_render_frame(void) {
     quad[6] = 1000;
     quad[7] = 0;
 
-    FW_CALL(void, (void *, int32_t, int32_t *, int32_t, int32_t), Graphics_DrawPolygon_WithOffsetAndContext, ctx, 4, quad, 1, 0);
+    FW_CALL(void, (void *, int32_t, int32_t *, LCDPolygonFillRule, int32_t), Graphics_DrawPolygon_WithOffsetAndContext, ctx, 4, quad, kPolygonFillEvenOdd, 0);
   }
 
   uint8_t iconRowFlags = *FW_PTR(uint8_t *, g_menuIconRowFlags);
 
   // clock
   if ((iconRowFlags & 0x24) != 0) {
+    DrawTextFn drawText = FW_PTR(DrawTextFn, Graphics_DrawText);
+    StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
+    FormatStringBufferFn formatStringBuffer = FW_PTR(FormatStringBufferFn, FormatStringBuffer);
+
     int32_t clockX = (int32_t)iconRowSlide + 14;
-    FW_CALL(void, (void *, int32_t, int32_t, int32_t, int32_t, uint32_t), Graphics_FillRect_WithOffsetAndContext, ctx, clockX, 0xd7, 0x3a, 0x14, 1);
+    fillRect(ctx, clockX, 0xd7, 0x3a, 0x14, kColorWhite);
 
     uint8_t timeBuf[24];
     FW_CALL(void, (void *), SystemMenu_GetTime, timeBuf);
@@ -66,75 +73,30 @@ void menu_render_frame(void) {
     char textBuf[8];
     void *font = *FW_PTR(void **, g_statusBarFontHandle);
     void *hourFmt = FW_PTR(void *, g_hourFormatStr);
-    FW_CALL(void, (void *, int32_t, void *, int32_t), FormatStringBuffer, textBuf, 8, hourFmt, hour12);
-    int32_t hourLen = FW_CALL(int32_t, (void *), StrLen, textBuf);
-    int32_t hourWidth = FW_CALL(
-      int32_t,
-      (void *, void *, void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t),
-      Graphics_DrawText,
-      ctx,
-      font,
-      textBuf,
-      hourLen,
-      0,
-      clockX,
-      0xd7,
-      0,
-      1,
-      0,
-      0
-    );
+    formatStringBuffer(textBuf, 8, hourFmt, hour12);
+    int32_t hourLen = strLen(textBuf);
+    int32_t hourWidth = drawText(ctx, font, textBuf, hourLen, kASCIIEncoding, clockX, 0xd7, 0, 1, 0, kWrapClip);
 
     if (colonBlinkOn) {
       void *colonStr = FW_PTR(void *, g_colonStr);
       FW_CALL(void, (void *, void *), StrCopy, textBuf, colonStr);
-      int32_t colonLen = FW_CALL(int32_t, (void *), StrLen, textBuf);
+      int32_t colonLen = strLen(textBuf);
       int32_t colonX = clockX + hourWidth + 3;
       font = *FW_PTR(void **, g_statusBarFontHandle);
-      FW_CALL(
-        void,
-        (void *, void *, void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t),
-        Graphics_DrawText,
-        ctx,
-        font,
-        textBuf,
-        colonLen,
-        0,
-        colonX,
-        0xd7,
-        0,
-        1,
-        0,
-        0
-      );
+      drawText(ctx, font, textBuf, colonLen, kASCIIEncoding, colonX, 0xd7, 0, 1, 0, kWrapClip);
     }
 
     void *minFmt = FW_PTR(void *, g_minuteFormatStr);
-    FW_CALL(void, (void *, int32_t, void *, int32_t), FormatStringBuffer, textBuf, 8, minFmt, (int32_t)minute);
-    int32_t minLen = FW_CALL(int32_t, (void *), StrLen, textBuf);
+    formatStringBuffer(textBuf, 8, minFmt, (int32_t)minute);
+    int32_t minLen = strLen(textBuf);
     int32_t minX = clockX + hourWidth + 8;
     font = *FW_PTR(void **, g_statusBarFontHandle);
-    FW_CALL(
-      void,
-      (void *, void *, void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t),
-      Graphics_DrawText,
-      ctx,
-      font,
-      textBuf,
-      minLen,
-      0,
-      minX,
-      0xd7,
-      0,
-      1,
-      0,
-      0
-    );
+    drawText(ctx, font, textBuf, minLen, kASCIIEncoding, minX, 0xd7, 0, 1, 0, kWrapClip);
   }
 
   if ((iconRowFlags & 0x28) != 0) {
     int32_t batteryBgX = (int32_t)iconRowSlide + 0x4d;
-    FW_CALL(void, (void *, int32_t, int32_t, int32_t, int32_t, uint32_t), Graphics_FillRect_WithOffsetAndContext, ctx, batteryBgX, 0xd7, 0x7d, 0x19, 1);
+    fillRect(ctx, batteryBgX, 0xd7, 0x7d, 0x19, kColorWhite);
 
     uint32_t batteryIconValue = *FW_PTR(uint32_t *, g_batteryIconHandle);
     float batteryRawPercent = FW_CALL(float, (void), SystemMenu_GetBatteryPercent);

@@ -1,6 +1,8 @@
 #ifndef ANXIETY_FW_TYPES_H
 #define ANXIETY_FW_TYPES_H
 
+#include <stdint.h>
+
 typedef enum {
   kButtonLeft = (1 << 0),
   kButtonRight = (1 << 1),
@@ -11,5 +13,52 @@ typedef enum {
   kButtonMenu = (1 << 6),
   // TODO: Figure out if a "kButtonLock = (1 << 7)" exists and should be added
 } PDButtons;
+
+typedef enum {
+  kDrawModeCopy,
+  kDrawModeWhiteTransparent,
+  kDrawModeBlackTransparent,
+  kDrawModeFillWhite,
+  kDrawModeFillBlack,
+  kDrawModeXOR,
+  kDrawModeNXOR,
+  kDrawModeInverted
+} LCDBitmapDrawMode;
+
+typedef enum { kBitmapUnflipped, kBitmapFlippedX, kBitmapFlippedY, kBitmapFlippedXY } LCDBitmapFlip;
+
+typedef enum { kColorBlack, kColorWhite, kColorClear, kColorXOR } LCDSolidColor;
+
+typedef enum { kLineCapStyleButt, kLineCapStyleSquare, kLineCapStyleRound } LCDLineCapStyle;
+
+typedef enum { kASCIIEncoding, kUTF8Encoding, k16BitLEEncoding } PDStringEncoding;
+
+typedef enum { kPolygonFillNonZero, kPolygonFillEvenOdd } LCDPolygonFillRule;
+
+typedef enum {
+  kWrapClip,
+  kWrapCharacter,
+  kWrapWord,
+} PDTextWrappingMode;
+
+typedef enum { kAlignTextLeft, kAlignTextCenter, kAlignTextRight } PDTextAlignment;
+
+typedef void (*FillRectFn)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h, LCDSolidColor color);
+typedef void (*DimOverlayFn)(void *ctx, int32_t width, float intensity);
+typedef int32_t (*StrLenFn)(void *str);
+typedef void (*FormatStringBufferFn)(void *buf, int32_t bufSize, void *fmt, int32_t value);
+typedef int32_t (*DrawTextFn)(
+  void *ctx,
+  void *font,
+  void *text,
+  int32_t len,
+  PDStringEncoding encoding,
+  int32_t x,
+  int32_t y,
+  int32_t leadingLeft,
+  int32_t leadingTop,
+  int32_t tracking,
+  PDTextWrappingMode wrap
+);
 
 #endif
