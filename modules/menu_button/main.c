@@ -26,7 +26,6 @@ void menu_render_frame(void) {
   FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, bgBitmapHandle, 0, 0, 0, 0, 0);
 
   const int32_t borderWidth = 2;
-  const int32_t availableWidth = 200 - borderWidth;
   if (transitionPhase == 0) {
     dimOverlay(ctx, 200, 0.5f);
 
@@ -68,14 +67,17 @@ void menu_render_frame(void) {
     uint32_t listDescriptor = *FW_PTR(uint32_t *, g_menuItemListPtr);
     uint32_t itemsArrayBase = *(uint32_t *)listDescriptor;
 
-    const int32_t itemMargin = 15;
     const int32_t itemPadding = 10;
-    const int32_t itemX = (200 + panelXBase) + borderWidth + itemMargin;
-    const int32_t itemWidth = (availableWidth - (2 * itemMargin)) + 2 * itemPadding;
+    const int32_t itemWidth = 190;
 
     int32_t itemY = 5;
     int32_t i;
     for (i = 0; i < (int32_t)rowCount; i++) {
+      float term1 = ((float)itemY - 6.0f) / 228.0f;
+      float panelXBaseScaled = (float)panelXBase * (1.0f + term1);
+      float slideTerm = (float)((int32_t)iconRowSlide - 200) * term1;
+      int32_t itemX = (int32_t)(panelXBaseScaled + slideTerm + 214.0f);
+
       fillRect(ctx, itemX - itemPadding, itemY - 2, itemWidth, 29, kColorWhite);
 
       char *label = labelPtrs[i];
