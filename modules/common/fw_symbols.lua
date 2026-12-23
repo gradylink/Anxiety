@@ -35,6 +35,7 @@ end
 
 local function literal_pool_value(insn)
     local imm = tonumber(string.match(insn.op_str, "#(0x%x+)"))
+    if not imm then imm = tonumber(string.match(insn.op_str, "#(%d+)")) end
     if not imm then return nil end
     local base = (insn.address - (insn.address % 4)) + 4
     return pdfw.read_u32(base + imm)
@@ -258,6 +259,100 @@ local get_render_frame_symbols = register_group(find_render_frame_symbols,
         "g_menuPanelXBase",
         "g_menuTransitionPhase",
         "g_iconRowSlidePosition",
+    }
+)
+
+local function find_battery_getter()
+    local matches = pdfw.find_instructions({
+        "ldr r3, [pc, #8]",
+        "vldr s0, [r3, #0xc]",
+        "bx lr",
+    })
+    if #matches == 0 then
+        error("could not find the battery-percent getter -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the battery-percent getter is ambiguous (%d matches)", #matches))
+    end
+    return { SystemMenu_GetBatteryPercent = matches[1] }
+end
+
+register_group(find_battery_getter, { "SystemMenu_GetBatteryPercent" }, {})
+
+local function find_clock_battery_symbols()
+    local matches = pdfw.find_instructions({
+        "strh r2, [r3, #4]",
+        "ldr r2, [pc, #?]",
+        "tst.w r3, #0x24",
+        "ldrsh.w r8, [r2]",
+    })
+    if #matches == 0 then
+        error(
+            "could not find the clock/battery status-bar block -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the clock/battery status-bar block is ambiguous (%d matches)", #matches))
+    end
+    local blk = pdfw.disasm(matches[1], 0x140)
+
+    local time_fetch_va = branch_target(blk[18])
+    local hour_fmt_addr = literal_pool_value(blk[26])
+    local font_ptr_holder_addr = literal_pool_value(blk[33])
+    local format_string_buffer_va = branch_target(blk[34])
+    local strlen_va = branch_target(blk[38])
+    local draw_text_va = branch_target(blk[47])
+    local minute_show_flag_addr = literal_pool_value(blk[48])
+    local colon_str_addr = literal_pool_value(blk[53])
+    local strcopy_va = branch_target(blk[55])
+    local minute_fmt_addr = literal_pool_value(blk[70])
+    local battery_icon_handle_addr = literal_pool_value(blk[106])
+    local battery_percent_addr = literal_pool_value(blk[109])
+    local draw_scrolling_icon_label_va = branch_target(blk[113])
+
+    if not (time_fetch_va and hour_fmt_addr and font_ptr_holder_addr
+            and format_string_buffer_va and strlen_va and draw_text_va
+            and minute_show_flag_addr and colon_str_addr and strcopy_va
+            and minute_fmt_addr and battery_icon_handle_addr
+            and battery_percent_addr and draw_scrolling_icon_label_va)
+    then
+        error(
+            "the clock/battery status-bar block's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        SystemMenu_GetTime = time_fetch_va,
+        FormatStringBuffer = format_string_buffer_va,
+        StrLen = strlen_va,
+        Graphics_DrawText = draw_text_va,
+        StrCopy = strcopy_va,
+        SystemMenu_DrawScrollingIconLabel = draw_scrolling_icon_label_va,
+        g_hourFormatStr = hour_fmt_addr,
+        g_minuteFormatStr = minute_fmt_addr,
+        g_colonStr = colon_str_addr,
+        g_statusBarFontHandle = font_ptr_holder_addr,
+        g_minuteShowFlag = minute_show_flag_addr,
+        g_batteryIconHandle = battery_icon_handle_addr,
+        g_batteryPercent = battery_percent_addr,
+    }
+end
+
+register_group(find_clock_battery_symbols,
+    {
+        "SystemMenu_GetTime",
+        "FormatStringBuffer",
+        "StrLen",
+        "Graphics_DrawText",
+        "StrCopy",
+        "SystemMenu_DrawScrollingIconLabel",
+    },
+    {
+        "g_hourFormatStr",
+        "g_minuteFormatStr",
+        "g_colonStr",
+        "g_statusBarFontHandle",
+        "g_minuteShowFlag",
+        "g_batteryIconHandle",
+        "g_batteryPercent",
     }
 )
 
