@@ -401,6 +401,79 @@ register_group(find_bitmap_lifecycle_symbols,
     {}
 )
 
+local function find_volume_bar_symbols()
+    local matches = pdfw.find_instructions({
+        "ldr r3, [pc, #?]",
+        "str r3, [sp, #0x34]",
+        "ldr r2, [sp, #0x34]",
+        "add.w sl, r4, r4, lsl #2",
+        "ldrb r3, [r2], #1",
+        "str r2, [sp, #0x34]",
+        "cmp r3, #0",
+    })
+    if #matches == 0 then
+        error("could not find the volume-toast bars loop -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the volume-toast bars loop is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 4)
+    local addr = literal_pool_value(insns[1])
+    if not addr then
+        error("could not resolve g_volumeBarLevels -- this patch may not match your firmware build")
+    end
+    return { g_volumeBarLevels = addr }
+end
+
+register_group(find_volume_bar_symbols, {}, { "g_volumeBarLevels" })
+
+local function find_system_volume_symbols()
+    local str_matches = pdfw.find_bytes("getSystemVolume")
+    if #str_matches == 0 then
+        error("could not find the 'getSystemVolume' string -- this patch may not match your firmware build")
+    end
+    if #str_matches > 1 then
+        error(string.format("'getSystemVolume' string is ambiguous (%d matches)", #str_matches))
+    end
+    local str_va = str_matches[1]
+
+    local ptr_matches = pdfw.find_pointer(str_va)
+    if #ptr_matches == 0 then
+        error("could not find the Lua C-API registration record for getSystemVolume")
+    end
+    if #ptr_matches > 1 then
+        error(string.format("getSystemVolume registration record is ambiguous (%d matches)", #ptr_matches))
+    end
+    local lua_getter_va = pdfw.read_u32(ptr_matches[1] + 4)
+    lua_getter_va = lua_getter_va - (lua_getter_va % 2)
+
+    local insns = pdfw.disasm(lua_getter_va, 10)
+    if not (insns[1] and insns[1].mnemonic == "push"
+            and insns[2] and insns[2].mnemonic == "mov"
+            and insns[3] and insns[3].mnemonic == "bl")
+    then
+        error("Lua_getSystemVolume has an unexpected shape -- this patch may not match your firmware build")
+    end
+    local raw_getter_va = branch_target(insns[3])
+    if not raw_getter_va then
+        error("could not resolve the raw system-volume getter's bl target")
+    end
+
+    local raw_insns = pdfw.disasm(raw_getter_va, 8)
+    if not (raw_insns[1] and raw_insns[1].mnemonic == "ldr"
+            and raw_insns[2] and raw_insns[2].mnemonic == "ldrb" and raw_insns[2].op_str == "r0, [r3]")
+    then
+        error("raw system-volume getter has an unexpected shape -- this patch may not match your firmware build")
+    end
+    local addr = literal_pool_value(raw_insns[1])
+    if not addr then
+        error("could not resolve g_rawSystemVolume's address")
+    end
+    return { g_rawSystemVolume = addr }
+end
+
+register_group(find_system_volume_symbols, {}, { "g_rawSystemVolume" })
+
 local function find_menu_item_list_symbols()
     local MENU_ITEM_LIST_PROLOGUE = {
         "ldr r3, [pc, #?]",

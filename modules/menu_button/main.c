@@ -85,8 +85,11 @@ void menu_render_frame(void) {
     void *checkedIcon = *FW_PTR(void **, g_checkmarkIconChecked);
     void *uncheckedIcon = *FW_PTR(void **, g_checkmarkIconUnchecked);
 
+    uint8_t rawVolume = *FW_PTR(uint8_t *, g_rawSystemVolume);
+    int32_t filledBars = (int32_t)((float)rawVolume / 255.0f * 11.0f + 0.5f);
+
     uint32_t listDescriptor = *FW_PTR(uint32_t *, g_menuItemListPtr);
-    uint32_t itemsArrayBase = *(uint32_t *)listDescriptor;
+    uint32_t itemsArrayBase = (listDescriptor != 0) ? *(uint32_t *)listDescriptor : 0;
 
     const int32_t itemPadding = 10;
     const int32_t itemWidth = 190;
@@ -172,6 +175,26 @@ void menu_render_frame(void) {
               0,
               0
             );
+          }
+        } else if (label != (char *)0 && label[0] == 'v' && label[1] == 'o' && label[2] == 'l' && label[3] == 'u' && label[4] == 'm' && label[5] == 'e' && label[6] == 0) {
+          int32_t barX = itemX + 120;
+          int32_t barBaseY = itemY + 23;
+          int32_t bar;
+          for (bar = 0; bar < 11; bar++) {
+            const int32_t barWidth = 4;
+            const int32_t barSpacing = 1;
+            const int32_t barStep = barWidth + barSpacing;
+
+            int32_t barHeight = 4 + bar * 2;
+
+            if (bar < filledBars) {
+              fillRect(fakeCtx, barX + bar * barStep, barBaseY - barHeight, barWidth, barHeight, kColorBlack);
+            } else {
+              int32_t dist;
+              for (dist = 0; dist < barHeight; dist += 2) {
+                fillRect(fakeCtx, barX + bar * barStep, barBaseY - 1 - dist, barWidth, 1, kColorBlack);
+              }
+            }
           }
         }
 
