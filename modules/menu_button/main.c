@@ -175,7 +175,13 @@ void menu_render_frame(void) {
           }
         }
 
-        itemY += 31;
+        int32_t rowAdvance = 31;
+        if (realItemCount != 0 && i == (int32_t)realItemCount - 1) {
+          fillRect(fakeCtx, itemX - 2, itemY + 33, 178, 2, kColorBlack);
+          rowAdvance = 39;
+        }
+
+        itemY += rowAdvance;
       }
 
       uint8_t *contentPixels = (uint8_t *)(contentBitmap + 0x10);
