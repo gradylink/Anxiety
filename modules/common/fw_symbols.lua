@@ -691,6 +691,102 @@ end
 
 register_group(find_get_text_width_symbols, { "Graphics_GetTextWidth" }, {})
 
+local function find_menu_item_adjust_value_symbols()
+    local matches = pdfw.find_instructions({
+        "push {r3, r4, r5, lr}",
+        "ldr r3, [pc, #?]",
+        "mov r5, r0",
+        "ldr r2, [pc, #?]",
+        "ldr r3, [r3]",
+        "ldrb r2, [r2]",
+        "ldr r3, [r3]",
+        "ldr.w r4, [r3, r2, lsl #2]",
+    })
+    if #matches == 0 then
+        error("could not find MenuItem_AdjustValue -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("MenuItem_AdjustValue is ambiguous (%d matches)", #matches))
+    end
+    return { MenuItem_AdjustValue = matches[1] }
+end
+
+register_group(find_menu_item_adjust_value_symbols, { "MenuItem_AdjustValue" }, {})
+
+local function find_play_ui_sound_effect_symbols()
+    local matches = pdfw.find_instructions({
+        "push {r0, r1, r2, r3, r4, r5, r6, lr}",
+        "ldr r3, [pc, #?]",
+        "ldr r3, [r3]",
+        "cmp r3, #0",
+        "beq ?",
+        "ldr r3, [pc, #?]",
+        "ldrb r3, [r3]",
+        "cbz r3, ?",
+    })
+    if #matches == 0 then
+        error("could not find PlayUiSoundEffect -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("PlayUiSoundEffect is ambiguous (%d matches)", #matches))
+    end
+    return { PlayUiSoundEffect = matches[1] }
+end
+
+register_group(find_play_ui_sound_effect_symbols, { "PlayUiSoundEffect" }, {})
+
+local function find_dpad_value_adjust_pending_flags()
+    local matches = pdfw.find_instructions({
+        "movs r0, #4",
+        "ldr.w sb, [pc, #?]",
+        "ldr.w r8, [pc, #?]",
+        "bl ?",
+        "ldr.w sl, [pc, #?]",
+        "cbz r0, ?",
+        "bl ?",
+    })
+    if #matches == 0 then
+        error("could not find the dpad value-adjust pending-flag anchor -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("dpad value-adjust pending-flag anchor is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 10)
+    return {
+        g_menuLeftAdjustPendingFlag = literal_pool_value(insns[2]),
+        g_menuRightAdjustPendingFlag = literal_pool_value(insns[3]),
+    }
+end
+
+register_group(find_dpad_value_adjust_pending_flags, {}, {
+    "g_menuLeftAdjustPendingFlag",
+    "g_menuRightAdjustPendingFlag",
+})
+
+local function find_volume_bar_anim_state_anchor()
+    local matches = pdfw.find_instructions({
+        "push.w {r0, r1, r2, r4, r5, r6, r7, r8, sb, sl, fp, lr}",
+        "ldr r7, [pc, #?]",
+        "ldrb r3, [r7]",
+        "cmp r3, #0xb",
+        "bne ?",
+        "cmp r0, #0xb",
+        "bls ?",
+    })
+    if #matches == 0 then
+        error(
+        "could not find SystemMenu_SetVolumeBarLevel's own current-bar-level anchor -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_SetVolumeBarLevel's own current-bar-level anchor is ambiguous (%d matches)",
+            #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 10)
+    return { g_menuVolumeBarAnimState = literal_pool_value(insns[2]) }
+end
+
+register_group(find_volume_bar_anim_state_anchor, {}, { "g_menuVolumeBarAnimState" })
+
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]
     if not group then return nil end

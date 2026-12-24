@@ -1,6 +1,61 @@
 #include "fw_api.h"
 #include "fw_types.h"
 
+static int32_t get_current_volume_bars(void) {
+  uint8_t rawVolume = *FW_PTR(uint8_t *, g_rawSystemVolume);
+  return (int32_t)((float)rawVolume / 255.0f * 11.0f + 0.5f);
+}
+
+static void set_volume_bars(int32_t bars) {
+  if (bars < 0) bars = 0;
+  if (bars > 11) bars = 11;
+  int32_t newRawVolume = (int32_t)((float)bars / 11.0f * 255.0f + 0.5f);
+  if (newRawVolume < 0) newRawVolume = 0;
+  if (newRawVolume > 255) newRawVolume = 255;
+  *FW_PTR(uint8_t *, g_rawSystemVolume) = (uint8_t)newRawVolume;
+  if (bars >= 1) {
+    FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, (uint32_t)(bars + 7), 0, 0, 0);
+  }
+}
+
+static void adjust_volume_by_one_bar(int32_t delta) { set_volume_bars(get_current_volume_bars() + delta); }
+
+typedef struct {
+  int32_t oldBars;
+  int32_t newBars;
+  int32_t progressNumerator;
+  int32_t progressDenominator;
+} VolumeBarAnimState;
+
+static VolumeBarAnimState advance_volume_bar_anim(int32_t forceSnap) {
+  const int32_t animDurationFrames = 8;
+  uint8_t *animPtr = FW_PTR(uint8_t *, g_menuVolumeBarAnimState);
+  int32_t target = get_current_volume_bars();
+  int32_t oldBars = (int32_t)(*animPtr & 0x0F);
+  int32_t progress = (int32_t)(*animPtr >> 4);
+
+  if (forceSnap != 0) {
+    oldBars = target;
+    progress = 0;
+  } else if (oldBars != target) {
+    progress++;
+    if (progress >= animDurationFrames) {
+      progress = 0;
+      oldBars = target;
+    }
+  } else {
+    progress = 0;
+  }
+  *animPtr = (uint8_t)((progress << 4) | (oldBars & 0x0F));
+
+  VolumeBarAnimState state;
+  state.oldBars = oldBars;
+  state.newBars = target;
+  state.progressNumerator = progress;
+  state.progressDenominator = animDurationFrames;
+  return state;
+}
+
 void menu_render_frame(void) {
   int32_t checkFailed = FW_CALL(int32_t, (uint32_t), SystemMenu_CheckPrereq, kButtonMenu);
   uint8_t *closeFlag = FW_PTR(uint8_t *, g_menuCloseFlag);
@@ -22,9 +77,9 @@ void menu_render_frame(void) {
   // selection / input handling
   {
     uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
+    uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
 
     if (transitionPhase == 1) {
-      uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
       *highlightedIndexPtr = realItemCount;
     } else if (transitionPhase == 0) {
       int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
@@ -37,10 +92,62 @@ void menu_render_frame(void) {
         }
       }
 
+      uint8_t highlightedIndex = *highlightedIndexPtr;
+
+      uint8_t *leftPendingFlag = FW_PTR(uint8_t *, g_menuLeftAdjustPendingFlag);
+      uint8_t *rightPendingFlag = FW_PTR(uint8_t *, g_menuRightAdjustPendingFlag);
+
+      if (highlightedIndex == realItemCount) {
+        const int32_t holdFramesToJump = 20;
+        const uint8_t holdJumpedSentinel = 0xFF;
+        int32_t leftHeldNow = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+        int32_t rightHeldNow = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+        if (leftHeldNow != 0 || rightHeldNow != 0) {
+          int32_t counter = (int32_t)*leftPendingFlag;
+          if (counter == 0) {
+            adjust_volume_by_one_bar(leftHeldNow != 0 ? -1 : 1);
+            counter = 1;
+          } else if (counter != (int32_t)holdJumpedSentinel) {
+            counter++;
+            if (counter >= holdFramesToJump) {
+              set_volume_bars(leftHeldNow != 0 ? 0 : 11);
+              counter = (int32_t)holdJumpedSentinel;
+            }
+          }
+          *leftPendingFlag = (uint8_t)counter;
+        } else {
+          *leftPendingFlag = 0;
+        }
+      } else if (highlightedIndex < realItemCount) {
+        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
+        if (leftPressed != 0) {
+          *leftPendingFlag = 1;
+        } else {
+          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonRight);
+          if (rightPressed != 0) {
+            *rightPendingFlag = 1;
+          }
+        }
+
+        if (*leftPendingFlag != 0) {
+          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+          if (leftHeld == 0) {
+            *leftPendingFlag = 0;
+            FW_CALL(void, (int32_t), MenuItem_AdjustValue, -1);
+          }
+        }
+        if (*rightPendingFlag != 0) {
+          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+          if (rightHeld == 0) {
+            *rightPendingFlag = 0;
+            FW_CALL(void, (int32_t), MenuItem_AdjustValue, 1);
+          }
+        }
+      }
+
       int32_t aPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonA);
       if (aPressed != 0) {
         uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
-        uint8_t highlightedIndex = *highlightedIndexPtr;
         uint32_t handlerAddr = dispatchTable[highlightedIndex];
         if (handlerAddr != 0) {
           ConfirmHandlerFn handler = (ConfirmHandlerFn)handlerAddr;
@@ -118,8 +225,7 @@ void menu_render_frame(void) {
     void *checkedIcon = *FW_PTR(void **, g_checkmarkIconChecked);
     void *uncheckedIcon = *FW_PTR(void **, g_checkmarkIconUnchecked);
 
-    uint8_t rawVolume = *FW_PTR(uint8_t *, g_rawSystemVolume);
-    int32_t filledBars = (int32_t)((float)rawVolume / 255.0f * 11.0f + 0.5f);
+    VolumeBarAnimState volumeBarAnim = advance_volume_bar_anim(transitionPhase == 1);
 
     uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
 
@@ -217,7 +323,18 @@ void menu_render_frame(void) {
               if (valueLabel != (char *)0) {
                 void *valueFont = listValueFont;
                 int32_t valueLen = strLen(valueLabel);
-                int32_t valueWidth = FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, valueFont, valueLabel, valueLen, kUTF8Encoding, 0, 0, (void *)0);
+                int32_t valueWidth = FW_CALL(
+                  int32_t,
+                  (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
+                  Graphics_GetTextWidth,
+                  valueFont,
+                  valueLabel,
+                  valueLen,
+                  kUTF8Encoding,
+                  0,
+                  0,
+                  (void *)0
+                );
                 int32_t valueX = itemX + 0xae - valueWidth;
                 setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
                 drawText(fakeCtx, valueFont, valueLabel, valueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
@@ -226,8 +343,11 @@ void menu_render_frame(void) {
             }
           }
         } else if (label != (char *)0 && label[0] == 'v' && label[1] == 'o' && label[2] == 'l' && label[3] == 'u' && label[4] == 'm' && label[5] == 'e' && label[6] == 0) {
-          int32_t barX = itemX + 120;
+          int32_t barX = itemX + 122;
           int32_t barBaseY = itemY + 24;
+          int32_t loBar = (volumeBarAnim.oldBars < volumeBarAnim.newBars) ? volumeBarAnim.oldBars : volumeBarAnim.newBars;
+          int32_t hiBar = (volumeBarAnim.oldBars < volumeBarAnim.newBars) ? volumeBarAnim.newBars : volumeBarAnim.oldBars;
+          int32_t growing = (volumeBarAnim.newBars > volumeBarAnim.oldBars);
           int32_t bar;
           for (bar = 0; bar < 11; bar++) {
             const int32_t barWidth = 4;
@@ -236,7 +356,17 @@ void menu_render_frame(void) {
 
             int32_t barHeight = 4 + bar * 2;
 
-            if (bar < filledBars) {
+            if (bar >= loBar && bar < hiBar) {
+              int32_t dist;
+              for (dist = 0; dist < barHeight; dist += 2) {
+                fillRect(fakeCtx, barX + bar * barStep, barBaseY - 1 - dist, barWidth, 1, kColorBlack);
+              }
+              int32_t numerator = growing ? volumeBarAnim.progressNumerator : (volumeBarAnim.progressDenominator - volumeBarAnim.progressNumerator);
+              int32_t solidHeight = (barHeight * numerator) / volumeBarAnim.progressDenominator;
+              if (solidHeight > 0) {
+                fillRect(fakeCtx, barX + bar * barStep, barBaseY - solidHeight, barWidth, solidHeight, kColorBlack);
+              }
+            } else if (bar < volumeBarAnim.newBars) {
               fillRect(fakeCtx, barX + bar * barStep, barBaseY - barHeight, barWidth, barHeight, kColorBlack);
             } else {
               int32_t dist;
