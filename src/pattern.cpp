@@ -82,4 +82,40 @@ std::vector<FreeSpaceRun> findFreeSpace(const FirmwareImage &image, std::uint32_
   return runs;
 }
 
+std::vector<FreeSpaceRun> findFreeRam(const FirmwareImage &image, std::uint32_t regionStart, std::uint32_t regionEnd, std::uint32_t minLength, std::uint32_t marginBytes) {
+  if (regionEnd <= regionStart) throw std::runtime_error("findFreeRam: region is empty or inverted");
+
+  std::vector<std::uint32_t> used;
+  const auto &bytes = image.bytes();
+  for (std::size_t offset = 0; offset + 4 <= bytes.size(); offset += 4) {
+    std::uint32_t value = static_cast<std::uint32_t>(bytes[offset]) | (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
+                          (static_cast<std::uint32_t>(bytes[offset + 2]) << 16) | (static_cast<std::uint32_t>(bytes[offset + 3]) << 24);
+    if (value >= regionStart && value < regionEnd) used.push_back(value);
+  }
+  for (std::uint32_t va = regionStart; va < regionEnd; va += 4) {
+    if (image.isReserved(va)) used.push_back(va);
+  }
+  std::sort(used.begin(), used.end());
+  used.erase(std::unique(used.begin(), used.end()), used.end());
+
+  std::vector<FreeSpaceRun> runs;
+  auto considerGap = [&](std::uint32_t gapStart, std::uint32_t gapEnd) {
+    std::uint64_t marginedStart = static_cast<std::uint64_t>(gapStart) + marginBytes;
+    std::uint64_t marginedEnd = gapEnd >= marginBytes ? static_cast<std::uint64_t>(gapEnd) - marginBytes : 0;
+    if (marginedEnd <= marginedStart) return;
+    auto length = static_cast<std::uint32_t>(marginedEnd - marginedStart);
+    if (length >= minLength) runs.push_back({static_cast<std::uint32_t>(marginedStart), length});
+  };
+
+  std::uint32_t cursor = regionStart;
+  for (std::uint32_t u : used) {
+    if (u > cursor) considerGap(cursor, u);
+    cursor = std::max(cursor, u + 4);
+  }
+  if (regionEnd > cursor) considerGap(cursor, regionEnd);
+
+  std::sort(runs.begin(), runs.end(), [](const FreeSpaceRun &a, const FreeSpaceRun &b) { return a.length > b.length; });
+  return runs;
+}
+
 } // namespace anxiety

@@ -11,8 +11,8 @@ namespace anxiety {
 namespace {
 
 constexpr std::uint8_t kMagic[4] = {'A', 'N', 'X', 'R'};
-constexpr std::uint16_t kFormatVersion = 1;
-constexpr std::uint32_t kHeaderSize = 24;
+constexpr std::uint16_t kFormatVersion = 2;
+constexpr std::uint32_t kHeaderSize = 36;
 constexpr std::uint32_t kRecordSize = 40;
 constexpr std::uint32_t kNameFieldSize = 20;
 
@@ -42,6 +42,10 @@ std::optional<PatchRegistry> PatchRegistry::find(FirmwareImage &image) {
 
     PatchRegistry registry(image, va);
     image.setFreeSpaceRange(nextFreeVa, regionEndVa);
+    if (auto ram = registry.ramRegion()) {
+      std::uint32_t ramNextFreeVa = image.readU32(va + 32);
+      image.setFreeRamRange(ramNextFreeVa, ram->endVa);
+    }
     return registry;
   }
   return std::nullopt;
@@ -66,6 +70,9 @@ PatchRegistry PatchRegistry::create(FirmwareImage &image, std::uint32_t minFreeB
   image.writeU32(headerVa + 12, regionEndVa);
   image.writeU32(headerVa + 16, nextFreeVa);
   image.writeU32(headerVa + 20, capabilityCapacity);
+  image.writeU32(headerVa + 24, 0); // ramRegionVa: 0 == no RAM pool claimed yet
+  image.writeU32(headerVa + 28, 0); // ramRegionEndVa
+  image.writeU32(headerVa + 32, 0); // ramNextFreeVa
 
   std::vector<std::uint8_t> zeros(capabilityCapacity * kRecordSize, 0);
   image.writeBytes(headerVa + kHeaderSize, zeros);
@@ -114,5 +121,22 @@ void PatchRegistry::registerCapability(std::string_view name, std::uint16_t vers
 }
 
 void PatchRegistry::syncNextFree(const FirmwareImage &image) { image_->writeU32(headerVa_ + 16, image.freeSpaceCursor()); }
+
+bool PatchRegistry::hasRamRegion() const { return image_->readU32(headerVa_ + 24) != 0; }
+
+std::optional<PatchRegistry::RamRegion> PatchRegistry::ramRegion() const {
+  if (!hasRamRegion()) return std::nullopt;
+  return RamRegion{image_->readU32(headerVa_ + 24), image_->readU32(headerVa_ + 28)};
+}
+
+void PatchRegistry::claimRamRegion(std::uint32_t va, std::uint32_t endVa) {
+  if (hasRamRegion()) throw PatchRegistryError("a RAM pool region is already claimed in this firmware's patch registry -- it can't be claimed twice");
+  if (endVa <= va) throw PatchRegistryError(std::format("RAM pool region {:#x}..{:#x} is empty or inverted", va, endVa));
+  image_->writeU32(headerVa_ + 24, va);
+  image_->writeU32(headerVa_ + 28, endVa);
+  image_->writeU32(headerVa_ + 32, va);
+}
+
+void PatchRegistry::syncNextFreeRam(const FirmwareImage &image) { image_->writeU32(headerVa_ + 32, image.freeRamCursor()); }
 
 } // namespace anxiety

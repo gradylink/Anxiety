@@ -1,5 +1,9 @@
 local M = {}
 
+local function patch_u32(bytes, offset, value)
+    return bytes:sub(1, offset) .. string.pack("<I4", value) .. bytes:sub(offset + 5)
+end
+
 function M.load_c_module(blob_bytes, syms, resolve)
     local module_va = pdfw.alloc(#blob_bytes, 4)
 
@@ -9,8 +13,17 @@ function M.load_c_module(blob_bytes, syms, resolve)
         if not target then
             error("c_module: unresolved symbol '" .. import.symbol .. "' (add it to this manifest's resolve table)")
         end
-        local offset = import.offset
-        bytes = bytes:sub(1, offset) .. string.pack("<I4", target) .. bytes:sub(offset + 5)
+        bytes = patch_u32(bytes, import.offset, target)
+    end
+
+    for _, ref in ipairs(syms.self_refs) do
+        bytes = patch_u32(bytes, ref.offset, module_va + ref.target)
+    end
+    if syms.bss_size > 0 then
+        local bss_base = pdfw.alloc_ram(syms.bss_size, 4)
+        for _, ref in ipairs(syms.bss_refs) do
+            bytes = patch_u32(bytes, ref.offset, bss_base + ref.bss_offset)
+        end
     end
 
     pdfw.write_bytes(module_va, bytes)

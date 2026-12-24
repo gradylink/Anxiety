@@ -35,6 +35,15 @@ public:
 
   void syncNextFree(const FirmwareImage &image);
 
+  struct RamRegion {
+    std::uint32_t va;
+    std::uint32_t endVa;
+  };
+  bool hasRamRegion() const;
+  std::optional<RamRegion> ramRegion() const;
+  void claimRamRegion(std::uint32_t va, std::uint32_t endVa);
+  void syncNextFreeRam(const FirmwareImage &image);
+
 private:
   explicit PatchRegistry(FirmwareImage &image, std::uint32_t headerVa);
 

@@ -13,6 +13,10 @@ path = "../common/c_module.lua"
 name = "common/fw_symbols.lua"
 path = "../common/fw_symbols.lua"
 
+[[blobs]]
+name = "common/ram_pool.lua"
+path = "../common/ram_pool.lua"
+
 [[c_files]]
 sources = ["main.c"]
 out = "main.bin"

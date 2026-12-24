@@ -2,17 +2,18 @@ local TRAMPOLINE_BYTES = 16
 
 local main_bytes = pdfw.get_blob("main.bin")
 local free_space_needed = #main_bytes + TRAMPOLINE_BYTES
-local free_runs = pdfw.find_free_space(free_space_needed)
-if #free_runs == 0 then
-    error(string.format("no free-space run of at least %d bytes found", free_space_needed))
-end
-pdfw.set_free_space_range(free_runs[1].va, free_runs[1].va + free_runs[1].length)
+
+pdfw.registry_ensure(free_space_needed)
 
 local c_module = load(pdfw.get_blob("common/c_module.lua"))()
 local fw_symbols = load(pdfw.get_blob("common/fw_symbols.lua"))()
+local ram_pool = load(pdfw.get_blob("common/ram_pool.lua"))()
+
+ram_pool.claim_pool()
+local resolve = ram_pool.make_resolve(fw_symbols.resolve)
 
 local main_syms = load(pdfw.get_blob("main_symbols.lua"))()
-local main = c_module.load_c_module(main_bytes, main_syms, fw_symbols.resolve)
+local main = c_module.load_c_module(main_bytes, main_syms, resolve)
 
 local render_frame_va = fw_symbols.resolve("render_frame_va")
 local call_sites = pdfw.find_calls_to(render_frame_va)

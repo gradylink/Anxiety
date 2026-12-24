@@ -136,39 +136,41 @@ SECTIONS {
   .text : { *(.text*) }
   .rodata : { *(.rodata*) }
   .data : { *(.data*) }
-  .bss : { *(.bss*) }
+  .bss : { *(.bss*) *(COMMON) }
   /DISCARD/ : { *(.comment) *(.ARM.attributes) *(.note*) }
 }
 )";
 
-std::map<std::string, std::uint64_t> parseSectionSizes(const std::string &objdumpHeadersOutput) {
-  static const std::regex sectionLine(R"(^\s*\d+\s+(\S+)\s+([0-9a-fA-F]+)\s)");
-  std::map<std::string, std::uint64_t> sizes;
+struct SectionInfo {
+  std::uint64_t size;
+  std::uint64_t vma;
+};
+
+std::map<std::string, SectionInfo> parseSectionInfo(const std::string &objdumpHeadersOutput) {
+  static const std::regex sectionLine(R"(^\s*\d+\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s)");
+  std::map<std::string, SectionInfo> sections;
   std::istringstream lines(objdumpHeadersOutput);
   std::string line;
   while (std::getline(lines, line)) {
     std::smatch m;
     if (!std::regex_search(line, m, sectionLine)) continue;
-    sizes[m[1].str()] = std::stoull(m[2].str(), nullptr, 16);
+    sections[m[1].str()] = SectionInfo{std::stoull(m[2].str(), nullptr, 16), std::stoull(m[3].str(), nullptr, 16)};
   }
-  return sizes;
+  return sections;
 }
 
-void checkNoDataSections(const std::map<std::string, std::uint64_t> &sectionSizes, const std::string &modulePath) {
-  for (const char *name : {".rodata", ".data", ".bss"}) {
-    auto it = sectionSizes.find(name);
-    if (it != sectionSizes.end() && it->second != 0) {
-      fail(
-        std::format(
-          "compiled module uses global/static storage, string literals, or const array initializers "
-          "(section '{}' is {} byte(s) in {}) -- a compiled module may only use function arguments, "
-          "locals, fixed numeric addresses, and FW_ADDR/FW_PTR/FW_CALL references (see fw_api.h)",
-          name,
-          it->second,
-          modulePath
-        )
-      );
-    }
+void checkNoInitializedDataSection(const std::map<std::string, SectionInfo> &sections, const std::string &modulePath) {
+  auto it = sections.find(".data");
+  if (it != sections.end() && it->second.size != 0) {
+    fail(
+      std::format(
+        "compiled module has a non-zero-initialized global/static ('.data' is {} byte(s) in {}) -- globals and "
+        "statics are supported only without an initializer (plain 'static int x;', not 'static int x = 5;'), "
+        "since a patched module has no startup step to copy initial values into RAM before it first runs",
+        it->second.size,
+        modulePath
+      )
+    );
   }
 }
 
@@ -346,6 +348,7 @@ CompiledModule compileCModule(
       "-c",
       "-ffreestanding",
       "-fno-pic",
+      "-fno-common",
       "-mthumb",
       "-march=armv7e-m",
       "-mfloat-abi=hard",
@@ -391,12 +394,14 @@ CompiledModule compileCModule(
 
   SubprocessResult headersRes = runSubprocess({prefix + "objdump", "-h", linkedPath.string()});
   if (headersRes.exitCode != 0) fail(std::format("reading section headers failed:\n{}", headersRes.output));
-  std::map<std::string, std::uint64_t> sectionSizes = parseSectionSizes(headersRes.output);
-  checkNoDataSections(sectionSizes, linkedPath.string());
+  std::map<std::string, SectionInfo> sections = parseSectionInfo(headersRes.output);
+  checkNoInitializedDataSection(sections, linkedPath.string());
 
   fs::path extractedPath = buildDir / "module.bin";
   SubprocessResult extractRes = runSubprocess({prefix + "objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", linkedPath.string(), extractedPath.string()});
   if (extractRes.exitCode != 0) fail(std::format("extracting flat binary failed:\n{}", extractRes.output));
+
+  std::vector<std::uint8_t> blobBytes = readFileBytes(extractedPath.string());
 
   SubprocessResult nmRes = runSubprocess({prefix + "nm", linkedPath.string()});
   if (nmRes.exitCode != 0) fail(std::format("reading symbols failed:\n{}", nmRes.output));
@@ -407,14 +412,26 @@ CompiledModule compileCModule(
   std::vector<Relocation> relocations = parseRelocations(relocRes.output);
 
   std::map<std::string, std::uint64_t> sectionBlobBase;
-  sectionBlobBase[".text"] = 0;
-  sectionBlobBase[".rodata"] = sectionSizes.count(".text") ? sectionSizes.at(".text") : 0;
+  for (const char *name : {".text", ".rodata"}) {
+    if (sections.count(name)) sectionBlobBase[name] = sections.at(name).vma;
+  }
+
+  auto readBlobWord = [&](std::uint64_t offset) -> std::uint32_t {
+    if (offset + 4 > blobBytes.size()) fail(std::format("relocation at blob offset {:#x} runs past the end of the compiled module", offset));
+    return static_cast<std::uint32_t>(blobBytes[offset]) | (static_cast<std::uint32_t>(blobBytes[offset + 1]) << 8) |
+           (static_cast<std::uint32_t>(blobBytes[offset + 2]) << 16) | (static_cast<std::uint32_t>(blobBytes[offset + 3]) << 24);
+  };
+
+  std::uint64_t bssSize = sections.count(".bss") ? sections.at(".bss").size : 0;
+  std::uint64_t bssVma = sections.count(".bss") ? sections.at(".bss").vma : 0;
 
   std::ostringstream symbolsLua;
   symbolsLua << "return {\n  exports = {\n";
   for (const auto &[name, offset] : exports) symbolsLua << std::format("    {} = {:#x},\n", name, offset);
-  symbolsLua << "  },\n  imports = {\n";
+  symbolsLua << std::format("  }},\n  bss_size = {:#x},\n  imports = {{\n", bssSize);
   std::size_t importCount = 0;
+  std::ostringstream selfRefsLua;
+  std::ostringstream bssRefsLua;
   for (const Relocation &r : relocations) {
     if (r.type != "R_ARM_ABS32") {
       fail(
@@ -431,12 +448,24 @@ CompiledModule compileCModule(
       fail(std::format("relocation against '{}' is in unexpected section '{}'", r.symbol, r.section));
     }
     std::uint64_t blobOffset = sectionBlobBase.at(r.section) + r.sectionOffset;
-    symbolsLua << std::format("    {{ symbol = \"{}\", offset = {:#x} }},\n", r.symbol, blobOffset);
-    ++importCount;
-  }
-  symbolsLua << "  },\n}\n";
 
-  std::vector<std::uint8_t> blobBytes = readFileBytes(extractedPath.string());
+    if (r.symbol == ".text" || r.symbol == ".rodata") {
+      std::uint32_t targetVma = readBlobWord(blobOffset);
+      selfRefsLua << std::format("    {{ offset = {:#x}, target = {:#x} }},\n", blobOffset, targetVma);
+    } else if (r.symbol == ".bss") {
+      std::uint32_t targetVma = readBlobWord(blobOffset);
+      if (targetVma < bssVma || targetVma - bssVma > bssSize) {
+        fail(std::format("'.bss'-relative relocation at blob offset {:#x} targets {:#x}, outside .bss ({:#x}..{:#x})", blobOffset, targetVma, bssVma, bssVma + bssSize));
+      }
+      bssRefsLua << std::format("    {{ offset = {:#x}, bss_offset = {:#x} }},\n", blobOffset, targetVma - bssVma);
+    } else if (r.symbol == ".data") {
+      fail(std::format("relocation against '.data' in {} -- initialized globals/statics aren't supported", linkedPath.string()));
+    } else {
+      symbolsLua << std::format("    {{ symbol = \"{}\", offset = {:#x} }},\n", r.symbol, blobOffset);
+      ++importCount;
+    }
+  }
+  symbolsLua << "  },\n  self_refs = {\n" << selfRefsLua.str() << "  },\n  bss_refs = {\n" << bssRefsLua.str() << "  },\n}\n";
 
   if (!keepBuildDir) {
     std::error_code ec;

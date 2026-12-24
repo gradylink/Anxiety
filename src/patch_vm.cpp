@@ -150,6 +150,26 @@ int luaSetFreeSpaceRange(lua_State *L) {
   });
 }
 
+int luaFindFreeRam(lua_State *L) {
+  return guarded(L, [&] {
+    std::uint32_t regionStart = checkVa(L, 1);
+    std::uint32_t regionEnd = checkVa(L, 2);
+    auto minLength = static_cast<std::uint32_t>(luaL_checkinteger(L, 3));
+    auto marginBytes = lua_isnoneornil(L, 4) ? 0u : static_cast<std::uint32_t>(luaL_checkinteger(L, 4));
+    std::vector<FreeSpaceRun> runs = findFreeRam(*getContext(L).image, regionStart, regionEnd, minLength, marginBytes);
+    lua_createtable(L, static_cast<int>(runs.size()), 0);
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+      lua_createtable(L, 0, 2);
+      lua_pushinteger(L, runs[i].va);
+      lua_setfield(L, -2, "va");
+      lua_pushinteger(L, runs[i].length);
+      lua_setfield(L, -2, "length");
+      lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+  });
+}
+
 void pushExportsArray(lua_State *L, const std::array<std::uint32_t, 4> &exports) {
   lua_createtable(L, 4, 0);
   for (std::size_t i = 0; i < exports.size(); ++i) {
@@ -216,6 +236,49 @@ int luaRegistryRegister(lua_State *L) {
     if (!ctx.registry->has_value()) return luaL_error(L, "pdfw.registry_ensure must be called before pdfw.registry_register");
     (*ctx.registry)->registerCapability(name, version, exports);
     return 0;
+  });
+}
+
+int luaRegistryRamRegion(lua_State *L) {
+  return guarded(L, [&] {
+    const ApiContext &ctx = getContext(L);
+    tryResolveExistingRegistry(ctx);
+    if (!ctx.registry->has_value()) {
+      lua_pushnil(L);
+      return 1;
+    }
+    auto region = (*ctx.registry)->ramRegion();
+    if (!region) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_pushinteger(L, region->va);
+    lua_pushinteger(L, region->endVa);
+    return 2;
+  });
+}
+
+int luaRegistryClaimRamRegion(lua_State *L) {
+  return guarded(L, [&] {
+    std::uint32_t va = checkVa(L, 1);
+    std::uint32_t endVa = checkVa(L, 2);
+    const ApiContext &ctx = getContext(L);
+    if (!ctx.registry->has_value()) return luaL_error(L, "pdfw.registry_ensure must be called before pdfw.registry_claim_ram_region");
+    (*ctx.registry)->claimRamRegion(va, endVa);
+    ctx.image->setFreeRamRange(va, endVa);
+    return 0;
+  });
+}
+
+int luaAllocRam(lua_State *L) {
+  return guarded(L, [&] {
+    auto size = static_cast<std::size_t>(luaL_checkinteger(L, 1));
+    std::size_t alignment = lua_isnoneornil(L, 2) ? 4 : static_cast<std::size_t>(luaL_checkinteger(L, 2));
+    const ApiContext &ctx = getContext(L);
+    std::uint32_t va = ctx.image->allocateRam(size, alignment);
+    if (ctx.registry->has_value()) (*ctx.registry)->syncNextFreeRam(*ctx.image);
+    lua_pushinteger(L, va);
+    return 1;
   });
 }
 
@@ -395,6 +458,10 @@ const luaL_Reg apiFunctions[] = {
   {"nop_thumb16", luaNopThumb16},
   {"set_free_space_range", luaSetFreeSpaceRange},
   {"alloc", luaAlloc},
+  {"find_free_ram", luaFindFreeRam},
+  {"registry_ram_region", luaRegistryRamRegion},
+  {"registry_claim_ram_region", luaRegistryClaimRamRegion},
+  {"alloc_ram", luaAllocRam},
   {"registry_ensure", luaRegistryEnsure},
   {"registry_find", luaRegistryFind},
   {"registry_register", luaRegistryRegister},

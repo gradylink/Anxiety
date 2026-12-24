@@ -735,60 +735,6 @@ end
 
 register_group(find_play_ui_sound_effect_symbols, { "PlayUiSoundEffect" }, {})
 
-local function find_dpad_value_adjust_pending_flags()
-    local matches = pdfw.find_instructions({
-        "movs r0, #4",
-        "ldr.w sb, [pc, #?]",
-        "ldr.w r8, [pc, #?]",
-        "bl ?",
-        "ldr.w sl, [pc, #?]",
-        "cbz r0, ?",
-        "bl ?",
-    })
-    if #matches == 0 then
-        error("could not find the dpad value-adjust pending-flag anchor -- this patch may not match your firmware build")
-    end
-    if #matches > 1 then
-        error(string.format("dpad value-adjust pending-flag anchor is ambiguous (%d matches)", #matches))
-    end
-    local insns = pdfw.disasm(matches[1], 10)
-    return {
-        g_menuLeftAdjustPendingFlag = literal_pool_value(insns[2]),
-        g_menuRightAdjustPendingFlag = literal_pool_value(insns[3]),
-    }
-end
-
-register_group(find_dpad_value_adjust_pending_flags, {}, {
-    "g_menuLeftAdjustPendingFlag",
-    "g_menuRightAdjustPendingFlag",
-})
-
-local function find_volume_bar_anim_state_anchor()
-    local matches = pdfw.find_instructions({
-        "push.w {r0, r1, r2, r4, r5, r6, r7, r8, sb, sl, fp, lr}",
-        "ldr r7, [pc, #?]",
-        "ldrb r3, [r7]",
-        "cmp r3, #0xb",
-        "bne ?",
-        "cmp r0, #0xb",
-        "bls ?",
-    })
-    if #matches == 0 then
-        error(
-            "could not find SystemMenu_SetVolumeBarLevel's own current-bar-level anchor -- this patch may not match your firmware build")
-    end
-    if #matches > 1 then
-        error(string.format("SystemMenu_SetVolumeBarLevel's own current-bar-level anchor is ambiguous (%d matches)",
-            #matches))
-    end
-    local insns = pdfw.disasm(matches[1], 28)
-    return {
-        g_menuVolumeBarAnimState = literal_pool_value(insns[2]),
-        g_menuSelectionPulseState = literal_pool_value(insns[12]),
-    }
-end
-
-register_group(find_volume_bar_anim_state_anchor, {}, { "g_menuVolumeBarAnimState", "g_menuSelectionPulseState" })
 
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]

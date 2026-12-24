@@ -141,6 +141,26 @@ std::uint32_t FirmwareImage::allocate(std::size_t byteCount, std::size_t alignme
   return aligned;
 }
 
+void FirmwareImage::setFreeRamRange(std::uint32_t startVa, std::uint32_t endVa) {
+  if (endVa <= startVa) throw FirmwareImageError(std::format("free-RAM range {:#x}..{:#x} is empty or inverted", startVa, endVa));
+  freeRamStart_ = startVa;
+  freeRamEnd_ = endVa;
+  freeRamCursor_ = startVa;
+}
+
+std::uint32_t FirmwareImage::allocateRam(std::size_t byteCount, std::size_t alignment) {
+  if (!freeRamStart_.has_value()) throw FirmwareImageError("no free-RAM range configured (call setFreeRamRange / pdfw.set_free_ram_range first)");
+
+  std::uint32_t aligned = static_cast<std::uint32_t>((freeRamCursor_ + (alignment - 1)) & ~(alignment - 1));
+  std::uint64_t end = static_cast<std::uint64_t>(aligned) + byteCount;
+  if (end > *freeRamEnd_)
+    throw FirmwareImageError(std::format("free-RAM range exhausted: need {} bytes at {:#x}, range ends at {:#x}", byteCount, aligned, *freeRamEnd_));
+
+  freeRamCursor_ = static_cast<std::uint32_t>(end);
+  reserve(aligned, byteCount);
+  return aligned;
+}
+
 void FirmwareImage::reserve(std::uint32_t va, std::size_t length) {
   reservedRanges_.emplace_back(va, static_cast<std::uint32_t>(va + length));
 }

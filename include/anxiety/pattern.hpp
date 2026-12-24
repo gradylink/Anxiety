@@ -24,4 +24,6 @@ struct FreeSpaceRun {
 
 std::vector<FreeSpaceRun> findFreeSpace(const FirmwareImage &image, std::uint32_t minLength);
 
+std::vector<FreeSpaceRun> findFreeRam(const FirmwareImage &image, std::uint32_t regionStart, std::uint32_t regionEnd, std::uint32_t minLength, std::uint32_t marginBytes = 0);
+
 } // namespace anxiety

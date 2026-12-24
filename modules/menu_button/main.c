@@ -20,6 +20,14 @@ static void set_volume_bars(int32_t bars) {
 
 static void adjust_volume_by_one_bar(int32_t delta) { set_volume_bars(get_current_volume_bars() + delta); }
 
+static int32_t label_equals(const char *label, const char *expected) {
+  int32_t i;
+  for (i = 0; expected[i] != 0; i++) {
+    if (label[i] != expected[i]) return 0;
+  }
+  return label[i] == 0;
+}
+
 typedef struct {
   int32_t oldBars;
   int32_t newBars;
@@ -29,7 +37,7 @@ typedef struct {
 
 static VolumeBarAnimState advance_volume_bar_anim(int32_t forceSnap) {
   const int32_t animDurationFrames = 8;
-  uint8_t *animPtr = FW_PTR(uint8_t *, g_menuVolumeBarAnimState);
+  uint8_t *animPtr = FW_RAM_PTR(uint8_t *, volumeBarAnimState, 1);
   int32_t target = get_current_volume_bars();
   int32_t oldBars = (int32_t)(*animPtr & 0x0F);
   int32_t progress = (int32_t)(*animPtr >> 4);
@@ -85,7 +93,7 @@ void menu_render_frame(void) {
 
     if (transitionPhase == 1) {
       *highlightedIndexPtr = realItemCount;
-      *FW_PTR(uint8_t *, g_menuSelectionPulseState) = 0;
+      *FW_RAM_PTR(uint8_t *, selectionPulseState, 1) = 0;
     } else if (transitionPhase == 0) {
       int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
       int32_t downPressed = 0;
@@ -99,7 +107,7 @@ void menu_render_frame(void) {
       }
 
       {
-        uint8_t *pulsePtr = FW_PTR(uint8_t *, g_menuSelectionPulseState);
+        uint8_t *pulsePtr = FW_RAM_PTR(uint8_t *, selectionPulseState, 1);
         int32_t storedDir = (int32_t)(*pulsePtr & 0x0F);
         int32_t storedPhase = (int32_t)(*pulsePtr >> 4);
         int32_t newPressDir = (upPressed != 0) ? 1 : ((downPressed != 0) ? 2 : 0);
@@ -126,8 +134,8 @@ void menu_render_frame(void) {
 
       uint8_t highlightedIndex = *highlightedIndexPtr;
 
-      uint8_t *leftPendingFlag = FW_PTR(uint8_t *, g_menuLeftAdjustPendingFlag);
-      uint8_t *rightPendingFlag = FW_PTR(uint8_t *, g_menuRightAdjustPendingFlag);
+      uint8_t *leftPendingFlag = FW_RAM_PTR(uint8_t *, leftAdjustPendingFlag, 1);
+      uint8_t *rightPendingFlag = FW_RAM_PTR(uint8_t *, rightAdjustPendingFlag, 1);
 
       if (highlightedIndex == realItemCount) {
         const int32_t holdFramesToJump = 20;
@@ -374,7 +382,7 @@ void menu_render_frame(void) {
               }
             }
           }
-        } else if (label != (char *)0 && label[0] == 'v' && label[1] == 'o' && label[2] == 'l' && label[3] == 'u' && label[4] == 'm' && label[5] == 'e' && label[6] == 0) {
+        } else if (label != (char *)0 && label_equals(label, "volume")) {
           int32_t barX = itemX + 122;
           int32_t barBaseY = itemY + 24;
           int32_t loBar = (volumeBarAnim.oldBars < volumeBarAnim.newBars) ? volumeBarAnim.oldBars : volumeBarAnim.newBars;
