@@ -565,6 +565,113 @@ register_group(find_menu_item_list_symbols,
     }
 )
 
+local function find_menu_selection_symbols()
+    local dec_matches = pdfw.find_instructions({
+        "push {r3, lr}",
+        "ldr r3, [pc, #?]",
+        "ldrb r3, [r3]",
+        "subs r0, r3, #1",
+    })
+    if #dec_matches == 0 then
+        error("could not find SystemMenu_DecrementCounter -- this patch may not match your firmware build")
+    end
+    if #dec_matches > 1 then
+        error(string.format("SystemMenu_DecrementCounter is ambiguous (%d matches)", #dec_matches))
+    end
+    local dec_va = dec_matches[1]
+    local dec_insns = pdfw.disasm(dec_va, 8)
+    local highlighted_index_addr = literal_pool_value(dec_insns[2])
+    if not highlighted_index_addr then
+        error("could not resolve g_menuHighlightedIndex -- this patch may not match your firmware build")
+    end
+
+    local inc_matches = pdfw.find_instructions({
+        "push {r3, lr}",
+        "ldr r3, [pc, #?]",
+        "ldrb r0, [r3]",
+        "ldr r3, [pc, #?]",
+        "adds r0, #1",
+    })
+    if #inc_matches == 0 then
+        error("could not find SystemMenu_IncrementCounterClamped -- this patch may not match your firmware build")
+    end
+    if #inc_matches > 1 then
+        error(string.format("SystemMenu_IncrementCounterClamped is ambiguous (%d matches)", #inc_matches))
+    end
+    local inc_va = inc_matches[1]
+
+    local button_edge_matches = pdfw.find_instructions({
+        "ldr r3, [pc, #?]",
+        "ldr r2, [pc, #?]",
+        "ldrb r3, [r3]",
+        "ldrb r2, [r2]",
+        "orrs r3, r2",
+    })
+    if #button_edge_matches == 0 then
+        error("could not find ButtonEdge_Query -- this patch may not match your firmware build")
+    end
+    if #button_edge_matches > 1 then
+        error(string.format("ButtonEdge_Query is ambiguous (%d matches)", #button_edge_matches))
+    end
+    local button_edge_va = button_edge_matches[1]
+
+    local dispatch_matches = pdfw.find_instructions({
+        "ldr r3, [pc, #?]",
+        "ldrb r2, [r3]",
+        "ldr r3, [pc, #?]",
+        "ldr.w r3, [r3, r2, lsl #2]",
+    })
+    if #dispatch_matches == 0 then
+        error("could not find the confirm-dispatch call site -- this patch may not match your firmware build")
+    end
+    if #dispatch_matches > 1 then
+        error(string.format("the confirm-dispatch call site is ambiguous (%d matches)", #dispatch_matches))
+    end
+    local dispatch_insns = pdfw.disasm(dispatch_matches[1], 12)
+    local dispatch_idx_ptr = literal_pool_value(dispatch_insns[1])
+    local dispatch_table_base = literal_pool_value(dispatch_insns[3])
+    if not dispatch_idx_ptr or not dispatch_table_base then
+        error("could not resolve the confirm-dispatch table -- this patch may not match your firmware build")
+    end
+    if dispatch_idx_ptr ~= highlighted_index_addr then
+        error(
+            "confirm-dispatch table's index pointer doesn't match g_menuHighlightedIndex -- this patch may not match your firmware build")
+    end
+
+    return {
+        g_menuHighlightedIndex = highlighted_index_addr,
+        SystemMenu_DecrementCounter = dec_va,
+        SystemMenu_IncrementCounterClamped = inc_va,
+        ButtonEdge_Query = button_edge_va,
+        g_confirmDispatchTable = dispatch_table_base,
+    }
+end
+
+register_group(
+    find_menu_selection_symbols,
+    { "SystemMenu_DecrementCounter", "SystemMenu_IncrementCounterClamped", "ButtonEdge_Query" },
+    { "g_menuHighlightedIndex", "g_confirmDispatchTable" }
+)
+
+local function find_selection_highlight_symbols()
+    local matches = pdfw.find_instructions({
+        "push.w {r4, r5, r6, r7, r8, sb, sl, lr}",
+        "mov r4, r2",
+        "ldr r2, [pc, #?]",
+        "sub sp, #0x18",
+        "mov r6, r1",
+    })
+    if #matches == 0 then
+        error("could not find SystemMenu_DrawSelectionHighlight -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_DrawSelectionHighlight is ambiguous (%d matches)", #matches))
+    end
+    return { SystemMenu_DrawSelectionHighlight = matches[1] }
+end
+
+register_group(find_selection_highlight_symbols, { "SystemMenu_DrawSelectionHighlight" }, {})
+
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]
     if not group then return nil end

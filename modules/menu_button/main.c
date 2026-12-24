@@ -18,6 +18,38 @@ void menu_render_frame(void) {
 
   void *ctx = FW_CALL(void *, (void), Graphics_GetCurrentContext);
   int8_t transitionPhase = *FW_PTR(int8_t *, g_menuTransitionPhase);
+
+  // selection / input handling
+  {
+    uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
+
+    if (transitionPhase == 1) {
+      uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
+      *highlightedIndexPtr = realItemCount;
+    } else if (transitionPhase == 0) {
+      int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
+      if (upPressed != 0) {
+        FW_CALL(void, (void), SystemMenu_DecrementCounter);
+      } else {
+        int32_t downPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonDown);
+        if (downPressed != 0) {
+          FW_CALL(void, (void), SystemMenu_IncrementCounterClamped);
+        }
+      }
+
+      int32_t aPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonA);
+      if (aPressed != 0) {
+        uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
+        uint8_t highlightedIndex = *highlightedIndexPtr;
+        uint32_t handlerAddr = dispatchTable[highlightedIndex];
+        if (handlerAddr != 0) {
+          ConfirmHandlerFn handler = (ConfirmHandlerFn)handlerAddr;
+          handler();
+        }
+      }
+    }
+  }
+
   int16_t panelXBase = *FW_PTR(int16_t *, g_menuPanelXBase);
   uint8_t *bgDescriptor = FW_PTR(uint8_t *, g_menuBgPanelDescriptor);
   uint32_t bgBitmapHandle = *(uint32_t *)(bgDescriptor + 0x38);
@@ -88,6 +120,8 @@ void menu_render_frame(void) {
     uint8_t rawVolume = *FW_PTR(uint8_t *, g_rawSystemVolume);
     int32_t filledBars = (int32_t)((float)rawVolume / 255.0f * 11.0f + 0.5f);
 
+    uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
+
     uint32_t listDescriptor = *FW_PTR(uint32_t *, g_menuItemListPtr);
     uint32_t itemsArrayBase = (listDescriptor != 0) ? *(uint32_t *)listDescriptor : 0;
 
@@ -148,7 +182,7 @@ void menu_render_frame(void) {
         float slideTerm = (float)((int32_t)iconRowSlide - 200) * term1;
         int32_t itemX = (int32_t)(panelXBaseScaled + slideTerm + 214.0f);
 
-        fillRect(fakeCtx, itemX - itemPadding, itemY - 2, itemWidth, 29, kColorWhite);
+        fillRect(fakeCtx, itemX - itemPadding, itemY - 2, itemWidth, 33, kColorWhite);
 
         char *label = labelPtrs[i];
         if (label != (char *)0) {
@@ -178,7 +212,7 @@ void menu_render_frame(void) {
           }
         } else if (label != (char *)0 && label[0] == 'v' && label[1] == 'o' && label[2] == 'l' && label[3] == 'u' && label[4] == 'm' && label[5] == 'e' && label[6] == 0) {
           int32_t barX = itemX + 120;
-          int32_t barBaseY = itemY + 23;
+          int32_t barBaseY = itemY + 24;
           int32_t bar;
           for (bar = 0; bar < 11; bar++) {
             const int32_t barWidth = 4;
@@ -196,6 +230,13 @@ void menu_render_frame(void) {
               }
             }
           }
+        }
+
+        if (i == (int32_t)highlightedIndex) {
+          int32_t selX = itemX - 8;
+          int32_t selY = itemY - 2;
+          int32_t selH = 32;
+          FW_CALL(void, (void *, int32_t, int32_t, int32_t), SystemMenu_DrawSelectionHighlight, fakeCtx, selX, selY, selH);
         }
 
         int32_t rowAdvance = 31;

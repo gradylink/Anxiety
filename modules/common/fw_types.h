@@ -48,6 +48,7 @@ typedef void (*SetClipRectFn)(void *ctx, int32_t x0, int32_t x1, int32_t y0, int
 typedef void (*DimOverlayFn)(void *ctx, int32_t width, float intensity);
 typedef int32_t (*StrLenFn)(void *str);
 typedef void (*FormatStringBufferFn)(void *buf, int32_t bufSize, void *fmt, int32_t value);
+typedef void (*ConfirmHandlerFn)(void);
 typedef int32_t (*DrawTextFn)(
   void *ctx,
   void *font,
