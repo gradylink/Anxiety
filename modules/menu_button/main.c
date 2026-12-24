@@ -46,7 +46,27 @@ void menu_render_frame(void) {
     quad[6] = 1000;
     quad[7] = 0;
 
-    FW_CALL(void, (void *, int32_t, int32_t *, LCDPolygonFillRule, int32_t), Graphics_DrawPolygon_WithOffsetAndContext, ctx, 4, quad, kPolygonFillEvenOdd, 0);
+    int32_t borderQuad[8];
+    borderQuad[0] = quad[0] - borderWidth;
+    borderQuad[1] = 0;
+    borderQuad[2] = quad[2] - borderWidth;
+    borderQuad[3] = 240;
+    borderQuad[4] = 1000;
+    borderQuad[5] = 240;
+    borderQuad[6] = 1000;
+    borderQuad[7] = 0;
+    FW_CALL(
+      void,
+      (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule),
+      Graphics_DrawPolygon_WithOffsetAndContext,
+      ctx,
+      4,
+      borderQuad,
+      kColorBlack,
+      kPolygonFillNonZero
+    );
+
+    FW_CALL(void, (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule), Graphics_DrawPolygon_WithOffsetAndContext, ctx, 4, quad, kColorWhite, kPolygonFillNonZero);
   }
 
   uint8_t iconRowFlags = *FW_PTR(uint8_t *, g_menuIconRowFlags);
@@ -55,6 +75,7 @@ void menu_render_frame(void) {
   if ((iconRowFlags & 0x22) != 0) {
     DrawTextFn drawText = FW_PTR(DrawTextFn, Graphics_DrawText);
     StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
+    SetClipRectFn setClipRect = FW_PTR(SetClipRectFn, Graphics_SetClipRectClamped);
 
     uint8_t rowCount = *FW_PTR(uint8_t *, g_menuItemCount);
     uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
@@ -70,45 +91,112 @@ void menu_render_frame(void) {
     const int32_t itemPadding = 10;
     const int32_t itemWidth = 190;
 
-    int32_t itemY = 5;
-    int32_t i;
-    for (i = 0; i < (int32_t)rowCount; i++) {
-      float term1 = ((float)itemY - 6.0f) / 228.0f;
-      float panelXBaseScaled = (float)panelXBase * (1.0f + term1);
-      float slideTerm = (float)((int32_t)iconRowSlide - 200) * term1;
-      int32_t itemX = (int32_t)(panelXBaseScaled + slideTerm + 214.0f);
+    const int32_t bmWidth = 400;
+    const int32_t bmHeight = 240;
+    const int32_t bmRowBytes = (bmWidth + 7) / 8;
+    uint32_t contentBitmap = FW_CALL(uint32_t, (int32_t, int32_t, int32_t), Graphics_NewBitmap, bmWidth, bmHeight, 1);
+    uint32_t maskBitmap = FW_CALL(uint32_t, (int32_t, int32_t, int32_t), Graphics_NewBitmap, bmWidth, bmHeight, 0);
 
-      fillRect(ctx, itemX - itemPadding, itemY - 2, itemWidth, 29, kColorWhite);
+    if (contentBitmap != 0 && maskBitmap != 0) {
+      uint32_t fakeCtx[20];
+      uint32_t maskCtx[20];
+      int32_t z;
+      for (z = 0; z < 20; z++) {
+        fakeCtx[z] = 0;
+        maskCtx[z] = 0;
+      }
+      fakeCtx[0] = contentBitmap;
+      maskCtx[0] = maskBitmap;
+      setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
+      setClipRect(maskCtx, 0, bmWidth, 0, bmHeight);
 
-      char *label = labelPtrs[i];
-      if (label != (char *)0) {
-        void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
-        int32_t labelLen = strLen(label);
-        drawText(ctx, font, label, labelLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
+      fillRect(fakeCtx, 0, 0, bmWidth, bmHeight, kColorWhite);
+
+      fillRect(maskCtx, 0, 0, bmWidth, bmHeight, kColorBlack);
+      if (transitionPhase == 0) {
+        fillRect(maskCtx, 200 + borderWidth, 0, 200 - borderWidth, bmHeight, kColorWhite);
+      } else {
+        int32_t maskQuad[8];
+        maskQuad[0] = (int32_t)panelXBase + 200;
+        maskQuad[1] = 0;
+        maskQuad[2] = (int32_t)iconRowSlide;
+        maskQuad[3] = bmHeight;
+        maskQuad[4] = 1000;
+        maskQuad[5] = bmHeight;
+        maskQuad[6] = 1000;
+        maskQuad[7] = 0;
+        FW_CALL(
+          void,
+          (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule),
+          Graphics_DrawPolygon_WithOffsetAndContext,
+          maskCtx,
+          4,
+          maskQuad,
+          kColorWhite,
+          kPolygonFillNonZero
+        );
       }
 
-      if (i < (int32_t)realItemCount) {
-        uint32_t itemPtr = *(uint32_t *)(itemsArrayBase + (uint32_t)i * 4);
-        uint8_t itemType = *(uint8_t *)itemPtr;
-        if (itemType == 1) {
-          int32_t checkState = *(int32_t *)(itemPtr + 0xc);
-          void *icon = (checkState > 0) ? checkedIcon : uncheckedIcon;
-          FW_CALL(
-            void,
-            (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-            Graphics_DrawBitmap_WithOffsetAndContext,
-            ctx,
-            (uint32_t)icon,
-            itemX + 154,
-            itemY + 3,
-            0,
-            0,
-            0
-          );
+      int32_t itemY = 5;
+      int32_t i;
+      for (i = 0; i < (int32_t)rowCount; i++) {
+        float term1 = ((float)itemY - 6.0f) / 228.0f;
+        float panelXBaseScaled = (float)panelXBase * (1.0f + term1);
+        float slideTerm = (float)((int32_t)iconRowSlide - 200) * term1;
+        int32_t itemX = (int32_t)(panelXBaseScaled + slideTerm + 214.0f);
+
+        fillRect(fakeCtx, itemX - itemPadding, itemY - 2, itemWidth, 29, kColorWhite);
+
+        char *label = labelPtrs[i];
+        if (label != (char *)0) {
+          void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
+          int32_t labelLen = strLen(label);
+          drawText(fakeCtx, font, label, labelLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
         }
+
+        if (i < (int32_t)realItemCount) {
+          uint32_t itemPtr = *(uint32_t *)(itemsArrayBase + (uint32_t)i * 4);
+          uint8_t itemType = *(uint8_t *)itemPtr;
+          if (itemType == 1) {
+            int32_t checkState = *(int32_t *)(itemPtr + 0xc);
+            void *icon = (checkState > 0) ? checkedIcon : uncheckedIcon;
+            FW_CALL(
+              void,
+              (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
+              Graphics_DrawBitmap_WithOffsetAndContext,
+              fakeCtx,
+              (uint32_t)icon,
+              itemX + 154,
+              itemY + 3,
+              0,
+              0,
+              0
+            );
+          }
+        }
+
+        itemY += 31;
       }
 
-      itemY += 31;
+      uint8_t *contentPixels = (uint8_t *)(contentBitmap + 0x10);
+      uint8_t *contentMaskPlane = contentPixels + bmHeight * bmRowBytes;
+      uint8_t *maskPixels = (uint8_t *)(maskBitmap + 0x10);
+      int32_t copyBytes = bmHeight * bmRowBytes;
+      int32_t b;
+      for (b = 0; b < copyBytes; b++) {
+        contentMaskPlane[b] = maskPixels[b];
+      }
+      uint8_t *contentFlags = (uint8_t *)(contentBitmap + 0xe);
+      *contentFlags = *contentFlags | 0x1;
+
+      FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, contentBitmap, 0, 0, 0, 0, 0);
+    }
+
+    if (maskBitmap != 0) {
+      FW_CALL(void, (uint32_t), Graphics_FreeBitmap, maskBitmap);
+    }
+    if (contentBitmap != 0) {
+      FW_CALL(void, (uint32_t), Graphics_FreeBitmap, contentBitmap);
     }
   }
 

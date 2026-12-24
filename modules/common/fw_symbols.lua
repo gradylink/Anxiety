@@ -356,6 +356,51 @@ register_group(find_clock_battery_symbols,
     }
 )
 
+local function find_bitmap_lifecycle_symbols()
+    local matches = pdfw.find_instructions({
+        "push.w {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}",
+        "adds r4, r0, #7",
+        "mov r5, r0",
+        "mov r6, r1",
+        "mov r8, r2",
+    })
+    if #matches == 0 then
+        error("could not find Graphics_NewBitmap -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("Graphics_NewBitmap is ambiguous (%d matches)", #matches))
+    end
+    local new_bitmap_va = matches[1]
+
+    local matches2 = pdfw.find_instructions({
+        "push {r4, lr}",
+        "mov r4, r0",
+        "cbz r0, #?",
+        "ldrb r3, [r0, #0xe]",
+        "lsls r2, r3, #0x19",
+    })
+    if #matches2 == 0 then
+        error("could not find Graphics_FreeBitmap -- this patch may not match your firmware build")
+    end
+    if #matches2 > 1 then
+        error(string.format("Graphics_FreeBitmap is ambiguous (%d matches)", #matches2))
+    end
+    local free_bitmap_va = matches2[1]
+
+    return {
+        Graphics_NewBitmap = new_bitmap_va,
+        Graphics_FreeBitmap = free_bitmap_va,
+    }
+end
+
+register_group(find_bitmap_lifecycle_symbols,
+    {
+        "Graphics_NewBitmap",
+        "Graphics_FreeBitmap",
+    },
+    {}
+)
+
 local function find_menu_item_list_symbols()
     local MENU_ITEM_LIST_PROLOGUE = {
         "ldr r3, [pc, #?]",
@@ -391,9 +436,11 @@ local function find_menu_item_list_symbols()
     local checkmark_unchecked_addr = literal_pool_value(insns[143])
     local active_icon_image_va = branch_target(pre[1])
     local active_icon_ctx_va = branch_target(pre[3])
+    local set_clip_rect_va = branch_target(insns[92])
 
     if not (insns[69].mnemonic == "ldr" and insns[69].op_str:match("^r3, %[pc")
             and insns[73].mnemonic == "ldr" and insns[73].op_str:match("^r3, %[pc")
+            and insns[92].mnemonic == "bl"
             and insns[98].mnemonic == "ldrge" and insns[98].op_str:match("^r3, %[pc")
             and insns[142].mnemonic == "ldrgt" and insns[142].op_str:match("^r1, %[pc")
             and insns[143].mnemonic == "ldrle" and insns[143].op_str:match("^r1, %[pc")
@@ -407,7 +454,7 @@ local function find_menu_item_list_symbols()
     if not (row_x_cache_addr and item_label_ptrs_addr and item_count_addr
             and dynamic_boundary_addr and item_list_ptr_addr and default_font_addr
             and checkmark_checked_addr and checkmark_unchecked_addr
-            and active_icon_image_va and active_icon_ctx_va)
+            and active_icon_image_va and active_icon_ctx_va and set_clip_rect_va)
     then
         error("could not resolve one or more menu-item-list globals -- this patch may not match your firmware build")
     end
@@ -423,6 +470,7 @@ local function find_menu_item_list_symbols()
         g_checkmarkIconUnchecked = checkmark_unchecked_addr,
         GetActiveIconImageOrDefault = active_icon_image_va,
         GetActiveIconContextOrDefault = active_icon_ctx_va,
+        Graphics_SetClipRectClamped = set_clip_rect_va,
     }
 end
 
@@ -430,6 +478,7 @@ register_group(find_menu_item_list_symbols,
     {
         "GetActiveIconImageOrDefault",
         "GetActiveIconContextOrDefault",
+        "Graphics_SetClipRectClamped",
     },
     {
         "g_menuItemRowXCache",
