@@ -43,6 +43,23 @@ typedef enum {
 
 typedef enum { kAlignTextLeft, kAlignTextCenter, kAlignTextRight } PDTextAlignment;
 
+typedef enum {
+  kSystemMenuItemCheckbox = 1,
+  kSystemMenuItemList = 2,
+} SystemMenuItemType;
+
+typedef struct SystemMenuValueList {
+  char **labels;
+  uint32_t count;
+} SystemMenuValueList;
+
+typedef struct SystemMenuItem {
+  uint8_t type;          /// SystemMenuItemType
+  uint8_t _unknown[0xb]; // TODO: figure out what this is
+  int32_t value;
+  SystemMenuValueList *list;
+} SystemMenuItem;
+
 typedef void (*FillRectFn)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h, LCDSolidColor color);
 typedef void (*SetClipRectFn)(void *ctx, int32_t x0, int32_t x1, int32_t y0, int32_t y1);
 typedef void (*DimOverlayFn)(void *ctx, int32_t width, float intensity);

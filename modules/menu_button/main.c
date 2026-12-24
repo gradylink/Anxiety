@@ -123,8 +123,8 @@ void menu_render_frame(void) {
 
     uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
 
-    uint32_t listDescriptor = *FW_PTR(uint32_t *, g_menuItemListPtr);
-    uint32_t itemsArrayBase = (listDescriptor != 0) ? *(uint32_t *)listDescriptor : 0;
+    void *listDescriptor = *FW_PTR(void **, g_menuItemListPtr);
+    SystemMenuItem **itemsArray = (listDescriptor != (void *)0) ? *(SystemMenuItem ***)listDescriptor : (SystemMenuItem **)0;
 
     const int32_t itemPadding = 10;
     const int32_t itemWidth = 190;
@@ -194,11 +194,9 @@ void menu_render_frame(void) {
         }
 
         if (i < (int32_t)realItemCount) {
-          uint32_t itemPtr = *(uint32_t *)(itemsArrayBase + (uint32_t)i * 4);
-          uint8_t itemType = *(uint8_t *)itemPtr;
-          if (itemType == 1) {
-            int32_t checkState = *(int32_t *)(itemPtr + 0xc);
-            void *icon = (checkState > 0) ? checkedIcon : uncheckedIcon;
+          SystemMenuItem *item = itemsArray[i];
+          if (item->type == kSystemMenuItemCheckbox) {
+            void *icon = (item->value > 0) ? checkedIcon : uncheckedIcon;
             FW_CALL(
               void,
               (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
@@ -211,12 +209,11 @@ void menu_render_frame(void) {
               0,
               0
             );
-          } else if (itemType == 2) {
-            int32_t listIndex = *(int32_t *)(itemPtr + 0xc);
-            uint32_t *listPtr = *(uint32_t **)(itemPtr + 0x10);
-            if (listIndex >= 0 && listPtr != (uint32_t *)0 && (uint32_t)listIndex < listPtr[1]) {
-              char **stringArray = *(char ***)listPtr;
-              char *valueLabel = stringArray[listIndex];
+          } else if (item->type == kSystemMenuItemList) {
+            int32_t listIndex = item->value;
+            SystemMenuValueList *list = item->list;
+            if (listIndex >= 0 && list != (SystemMenuValueList *)0 && (uint32_t)listIndex < list->count) {
+              char *valueLabel = list->labels[listIndex];
               if (valueLabel != (char *)0) {
                 void *valueFont = listValueFont;
                 int32_t valueLen = strLen(valueLabel);
