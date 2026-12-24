@@ -672,6 +672,25 @@ end
 
 register_group(find_selection_highlight_symbols, { "SystemMenu_DrawSelectionHighlight" }, {})
 
+local function find_get_text_width_symbols()
+    local matches = pdfw.find_instructions({
+        "push.w {r4, r5, r6, r7, r8, lr}",
+        "sub sp, #0x70",
+        "mov ip, r0",
+        "mov r4, r1",
+        "mov lr, r3",
+    })
+    if #matches == 0 then
+        error("could not find Graphics_GetTextWidth -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("Graphics_GetTextWidth is ambiguous (%d matches)", #matches))
+    end
+    return { Graphics_GetTextWidth = matches[1] }
+end
+
+register_group(find_get_text_width_symbols, { "Graphics_GetTextWidth" }, {})
+
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]
     if not group then return nil end

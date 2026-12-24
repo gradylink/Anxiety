@@ -113,6 +113,7 @@ void menu_render_frame(void) {
     uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
     char **labelPtrs = FW_PTR(char **, g_menuItemLabelPtrs);
     void *activeFont = FW_CALL(void *, (void *), GetActiveIconImageOrDefault, ctx);
+    void *listValueFont = FW_CALL(void *, (void), GetActiveIconContextOrDefault);
     void *defaultListFont = *FW_PTR(void **, g_menuDefaultListFont);
     void *checkedIcon = *FW_PTR(void **, g_checkmarkIconChecked);
     void *uncheckedIcon = *FW_PTR(void **, g_checkmarkIconUnchecked);
@@ -185,10 +186,11 @@ void menu_render_frame(void) {
         fillRect(fakeCtx, itemX - itemPadding, itemY - 2, itemWidth, 33, kColorWhite);
 
         char *label = labelPtrs[i];
+        int32_t labelWidth = 0;
         if (label != (char *)0) {
           void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
           int32_t labelLen = strLen(label);
-          drawText(fakeCtx, font, label, labelLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
+          labelWidth = drawText(fakeCtx, font, label, labelLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
         }
 
         if (i < (int32_t)realItemCount) {
@@ -209,6 +211,22 @@ void menu_render_frame(void) {
               0,
               0
             );
+          } else if (itemType == 2) {
+            int32_t listIndex = *(int32_t *)(itemPtr + 0xc);
+            uint32_t *listPtr = *(uint32_t **)(itemPtr + 0x10);
+            if (listIndex >= 0 && listPtr != (uint32_t *)0 && (uint32_t)listIndex < listPtr[1]) {
+              char **stringArray = *(char ***)listPtr;
+              char *valueLabel = stringArray[listIndex];
+              if (valueLabel != (char *)0) {
+                void *valueFont = listValueFont;
+                int32_t valueLen = strLen(valueLabel);
+                int32_t valueWidth = FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, valueFont, valueLabel, valueLen, kUTF8Encoding, 0, 0, (void *)0);
+                int32_t valueX = itemX + 0xae - valueWidth;
+                setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
+                drawText(fakeCtx, valueFont, valueLabel, valueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
+                setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
+              }
+            }
           }
         } else if (label != (char *)0 && label[0] == 'v' && label[1] == 'o' && label[2] == 'l' && label[3] == 'u' && label[4] == 'm' && label[5] == 'e' && label[6] == 0) {
           int32_t barX = itemX + 120;
