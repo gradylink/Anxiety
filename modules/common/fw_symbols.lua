@@ -775,17 +775,20 @@ local function find_volume_bar_anim_state_anchor()
     })
     if #matches == 0 then
         error(
-        "could not find SystemMenu_SetVolumeBarLevel's own current-bar-level anchor -- this patch may not match your firmware build")
+            "could not find SystemMenu_SetVolumeBarLevel's own current-bar-level anchor -- this patch may not match your firmware build")
     end
     if #matches > 1 then
         error(string.format("SystemMenu_SetVolumeBarLevel's own current-bar-level anchor is ambiguous (%d matches)",
             #matches))
     end
-    local insns = pdfw.disasm(matches[1], 10)
-    return { g_menuVolumeBarAnimState = literal_pool_value(insns[2]) }
+    local insns = pdfw.disasm(matches[1], 28)
+    return {
+        g_menuVolumeBarAnimState = literal_pool_value(insns[2]),
+        g_menuSelectionPulseState = literal_pool_value(insns[12]),
+    }
 end
 
-register_group(find_volume_bar_anim_state_anchor, {}, { "g_menuVolumeBarAnimState" })
+register_group(find_volume_bar_anim_state_anchor, {}, { "g_menuVolumeBarAnimState", "g_menuSelectionPulseState" })
 
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]

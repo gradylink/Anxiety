@@ -74,6 +74,10 @@ void menu_render_frame(void) {
   void *ctx = FW_CALL(void *, (void), Graphics_GetCurrentContext);
   int8_t transitionPhase = *FW_PTR(int8_t *, g_menuTransitionPhase);
 
+  // selectionPulseDirection: 0 none, 1 up, 2 down. selectionPulsePhase: 0 idle, 1 overshoot, 2 settle.
+  int32_t selectionPulseDirection = 0;
+  int32_t selectionPulsePhase = 0;
+
   // selection / input handling
   {
     uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
@@ -81,15 +85,43 @@ void menu_render_frame(void) {
 
     if (transitionPhase == 1) {
       *highlightedIndexPtr = realItemCount;
+      *FW_PTR(uint8_t *, g_menuSelectionPulseState) = 0;
     } else if (transitionPhase == 0) {
       int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
+      int32_t downPressed = 0;
       if (upPressed != 0) {
         FW_CALL(void, (void), SystemMenu_DecrementCounter);
       } else {
-        int32_t downPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonDown);
+        downPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonDown);
         if (downPressed != 0) {
           FW_CALL(void, (void), SystemMenu_IncrementCounterClamped);
         }
+      }
+
+      {
+        uint8_t *pulsePtr = FW_PTR(uint8_t *, g_menuSelectionPulseState);
+        int32_t storedDir = (int32_t)(*pulsePtr & 0x0F);
+        int32_t storedPhase = (int32_t)(*pulsePtr >> 4);
+        int32_t newPressDir = (upPressed != 0) ? 1 : ((downPressed != 0) ? 2 : 0);
+        int32_t nextDir;
+        int32_t nextPhase;
+        if (newPressDir != 0) {
+          selectionPulseDirection = newPressDir;
+          selectionPulsePhase = 1;
+          nextDir = newPressDir;
+          nextPhase = 2;
+        } else if (storedPhase == 2) {
+          selectionPulseDirection = storedDir;
+          selectionPulsePhase = 2;
+          nextDir = 0;
+          nextPhase = 0;
+        } else {
+          selectionPulseDirection = 0;
+          selectionPulsePhase = 0;
+          nextDir = 0;
+          nextPhase = 0;
+        }
+        *pulsePtr = (uint8_t)((nextPhase << 4) | (nextDir & 0x0F));
       }
 
       uint8_t highlightedIndex = *highlightedIndexPtr;
@@ -381,6 +413,20 @@ void menu_render_frame(void) {
           int32_t selX = itemX - 8;
           int32_t selY = itemY - 2;
           int32_t selH = 32;
+          if (selectionPulsePhase == 1) {
+            if (selectionPulseDirection == 2) {
+              selY += 3;
+            } else if (selectionPulseDirection == 1) {
+              selY -= 3;
+            }
+          } else if (selectionPulsePhase == 2) {
+            if (selectionPulseDirection == 2) {
+              selH += 2;
+            } else if (selectionPulseDirection == 1) {
+              selY -= 2;
+              selH += 2;
+            }
+          }
           FW_CALL(void, (void *, int32_t, int32_t, int32_t), SystemMenu_DrawSelectionHighlight, fakeCtx, selX, selY, selH);
         }
 
