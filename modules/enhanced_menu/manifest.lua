@@ -38,5 +38,5 @@ pdfw.write_bytes(trampoline_va, pdfw.assemble(trampoline_va, string.format([[
 pdfw.write_bytes(call_site_va, pdfw.assemble(call_site_va, string.format("b.w 0x%x", trampoline_va)))
 
 pdfw.log(string.format(
-    "menu_button: redirected SystemMenu_RenderFrame call at 0x%x -> trampoline 0x%x -> menu_render_frame 0x%x",
+    "enhanced_menu: redirected SystemMenu_RenderFrame call at 0x%x -> trampoline 0x%x -> menu_render_frame 0x%x",
     call_site_va, trampoline_va, main.menu_render_frame))

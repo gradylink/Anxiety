@@ -217,6 +217,7 @@ local function find_render_frame_symbols()
 
     return {
         render_frame_va = render_frame_va,
+        SystemMenu_RenderFrame = render_frame_va,
         SystemMenu_CheckPrereq = check_prereq_va,
         StopIconAnimation = stop_icon_animation_va,
         SystemMenu_StartCloseTransition = start_close_transition_va,
@@ -239,6 +240,7 @@ end
 
 local get_render_frame_symbols = register_group(find_render_frame_symbols,
     {
+        "SystemMenu_RenderFrame",
         "SystemMenu_CheckPrereq",
         "StopIconAnimation",
         "SystemMenu_StartCloseTransition",
@@ -261,6 +263,46 @@ local get_render_frame_symbols = register_group(find_render_frame_symbols,
         "g_iconRowSlidePosition",
     }
 )
+
+local function find_crank_scroll_symbols()
+    local matches = pdfw.find_instructions({
+        "bl #?",
+        "ldr r3, [pc, #?]",
+        "vldr s15, [r3]",
+        "vadd.f32 s0, s0, s15",
+        "vldr s15, [pc, #?]",
+        "vcmpe.f32 s0, s15",
+        "vstr s0, [r3]",
+        "vmrs apsr_nzcv, fpscr",
+        "ble #?",
+        "movs r2, #0",
+        "str r2, [r3]",
+        "bl #?",
+    })
+    if #matches == 0 then
+        error(
+            "could not find SystemMenu_RenderFrame's crank-scroll accumulator block -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format(
+            "SystemMenu_RenderFrame's crank-scroll accumulator block is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 40)
+    local get_crank_angle_delta_va = branch_target(insns[1])
+    local crank_scroll_accumulator_addr = literal_pool_value(insns[2])
+    if not get_crank_angle_delta_va then
+        error("could not resolve GetCrankAngleDelta -- this patch may not match your firmware build")
+    end
+    if not crank_scroll_accumulator_addr then
+        error("could not resolve g_crankScrollAccumulator -- this patch may not match your firmware build")
+    end
+    return {
+        GetCrankAngleDelta = get_crank_angle_delta_va,
+        g_crankScrollAccumulator = crank_scroll_accumulator_addr,
+    }
+end
+
+register_group(find_crank_scroll_symbols, { "GetCrankAngleDelta" }, { "g_crankScrollAccumulator" })
 
 local function find_battery_getter()
     local matches = pdfw.find_instructions({
@@ -307,13 +349,15 @@ local function find_clock_battery_symbols()
     local minute_fmt_addr = literal_pool_value(blk[70])
     local battery_icon_handle_addr = literal_pool_value(blk[106])
     local battery_percent_addr = literal_pool_value(blk[109])
+    local battery_scroll_idle_addr = literal_pool_value(blk[111])
     local draw_scrolling_icon_label_va = branch_target(blk[113])
 
     if not (time_fetch_va and hour_fmt_addr and font_ptr_holder_addr
             and format_string_buffer_va and strlen_va and draw_text_va
             and minute_show_flag_addr and colon_str_addr and strcopy_va
             and minute_fmt_addr and battery_icon_handle_addr
-            and battery_percent_addr and draw_scrolling_icon_label_va)
+            and battery_percent_addr and battery_scroll_idle_addr
+            and draw_scrolling_icon_label_va)
     then
         error(
             "the clock/battery status-bar block's internal layout didn't match the expected shape -- this patch may not match your firmware build")
@@ -333,6 +377,7 @@ local function find_clock_battery_symbols()
         g_minuteShowFlag = minute_show_flag_addr,
         g_batteryIconHandle = battery_icon_handle_addr,
         g_batteryPercent = battery_percent_addr,
+        g_batteryScrollIdle = battery_scroll_idle_addr,
     }
 end
 
@@ -353,6 +398,7 @@ register_group(find_clock_battery_symbols,
         "g_minuteShowFlag",
         "g_batteryIconHandle",
         "g_batteryPercent",
+        "g_batteryScrollIdle",
     }
 )
 
@@ -585,6 +631,12 @@ local function find_menu_selection_symbols()
         error("could not resolve g_menuHighlightedIndex -- this patch may not match your firmware build")
     end
 
+    local dec_full_insns = pdfw.disasm(dec_va, 64)
+    local nav_auto_repeat_debounce_addr = literal_pool_value(dec_full_insns[10])
+    if not nav_auto_repeat_debounce_addr then
+        error("could not resolve g_navAutoRepeatDebounce -- this patch may not match your firmware build")
+    end
+
     local inc_matches = pdfw.find_instructions({
         "push {r3, lr}",
         "ldr r3, [pc, #?]",
@@ -644,14 +696,170 @@ local function find_menu_selection_symbols()
         SystemMenu_IncrementCounterClamped = inc_va,
         ButtonEdge_Query = button_edge_va,
         g_confirmDispatchTable = dispatch_table_base,
+        g_navAutoRepeatDebounce = nav_auto_repeat_debounce_addr,
     }
 end
 
 register_group(
     find_menu_selection_symbols,
     { "SystemMenu_DecrementCounter", "SystemMenu_IncrementCounterClamped", "ButtonEdge_Query" },
-    { "g_menuHighlightedIndex", "g_confirmDispatchTable" }
+    { "g_menuHighlightedIndex", "g_confirmDispatchTable", "g_navAutoRepeatDebounce" }
 )
+
+local function find_selection_slide_symbols()
+    local matches = pdfw.find_instructions({
+        "push {r3, r4, r5, r6, r7, lr}",
+        "ldr r5, [pc, #?]",
+        "mov r6, r0",
+        "vpush {d8}",
+        "ldrb r0, [r5]",
+        "bl #?",
+    })
+    if #matches == 0 then
+        error("could not find SystemMenu_MoveSelection -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_MoveSelection is ambiguous (%d matches)", #matches))
+    end
+    local move_selection_va = matches[1]
+    local insns = pdfw.disasm(move_selection_va, 100)
+
+    local index_to_y_va = branch_target(insns[6])
+    local slide_y_addr = literal_pool_value(insns[10])
+    local slide_phase_addr = literal_pool_value(insns[30])
+    if not index_to_y_va then
+        error("could not resolve SystemMenu_IndexToY -- this patch may not match your firmware build")
+    end
+    if not slide_y_addr then
+        error("could not resolve g_menuSlideY -- this patch may not match your firmware build")
+    end
+    if not slide_phase_addr then
+        error("could not resolve g_menuSlidePhase -- this patch may not match your firmware build")
+    end
+
+    return {
+        SystemMenu_MoveSelection = move_selection_va,
+        SystemMenu_IndexToY = index_to_y_va,
+        g_menuSlideY = slide_y_addr,
+        g_menuSlidePhase = slide_phase_addr,
+    }
+end
+
+register_group(
+    find_selection_slide_symbols,
+    { "SystemMenu_MoveSelection", "SystemMenu_IndexToY" },
+    { "g_menuSlideY", "g_menuSlidePhase" }
+)
+
+local function find_periodic_status_check()
+    local matches = pdfw.find_instructions({
+        "ldr r5, [pc, #?]",
+        "ldr r3, [r5]",
+        "cmp r3, #0",
+        "bne.w ?",
+        "bl ?",
+        "movs r3, #0x14",
+        "str r3, [r5]",
+    })
+    if #matches == 0 then
+        error(
+            "could not find the PeriodicStatusCheck debounce call site -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the PeriodicStatusCheck debounce call site is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 32)
+    local counter_addr = literal_pool_value(insns[1])
+    local check_va = branch_target(insns[5])
+    if not counter_addr or not check_va then
+        error("could not resolve SystemMenu_PeriodicStatusCheck -- this patch may not match your firmware build")
+    end
+    return {
+        SystemMenu_PeriodicStatusCheck = check_va,
+        g_iconRowStatusCheckCounter = counter_addr,
+    }
+end
+
+register_group(find_periodic_status_check,
+    { "SystemMenu_PeriodicStatusCheck" },
+    { "g_iconRowStatusCheckCounter" }
+)
+
+local function find_tick_state_symbols()
+    local matches = pdfw.find_instructions({
+        "push {r3, r4, r5, lr}",
+        "ldr r3, [pc, #?]",
+        "ldrb r3, [r3]",
+        "cmp r3, #0",
+        "beq #?",
+        "ldr r5, [pc, #?]",
+        "ldrb r2, [r5]",
+        "cbz r2, #?",
+        "bl ?",
+        "ldr r3, [pc, #?]",
+        "ldr r0, [r3]",
+        "cbz r0, #?",
+        "bl ?",
+        "ldr r3, [pc, #?]",
+        "ldrb r3, [r3]",
+        "cbz r3, #?",
+        "bl ?",
+    })
+    if #matches == 0 then
+        error("could not find SystemMenu_Tick's state-flag prologue -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_Tick's state-flag prologue is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 64)
+    local menu_active_addr = literal_pool_value(insns[2])
+    local needs_render_addr = literal_pool_value(insns[6])
+    local teardown_flag2_addr = literal_pool_value(insns[14])
+    if not menu_active_addr or not needs_render_addr or not teardown_flag2_addr then
+        error("could not resolve SystemMenu_Tick's state flags -- this patch may not match your firmware build")
+    end
+    return {
+        g_menuActive = menu_active_addr,
+        g_needsRender = needs_render_addr,
+        g_menuTeardownFlag2 = teardown_flag2_addr,
+    }
+end
+
+register_group(find_tick_state_symbols,
+    {},
+    { "g_menuActive", "g_needsRender", "g_menuTeardownFlag2" }
+)
+
+local function find_screenshot_flash_symbols()
+    local matches = pdfw.find_instructions({
+        "push {r3, r4, r5, lr}",
+        "ldr r3, [pc, #?]",
+        "mov r4, r0",
+        "ldrb r2, [r3]",
+        "cbz r2, #?",
+        "cmp r0, #0",
+        "bne ?",
+        "ldr r2, [pc, #?]",
+        "ldrb r5, [r2]",
+        "cmp r5, #0",
+        "bne ?",
+    })
+    if #matches == 0 then
+        error(
+            "could not find SystemMenu_StartCloseTransition's guard prologue -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_StartCloseTransition's guard prologue is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 48)
+    local flash_active_addr = literal_pool_value(insns[8])
+    if not flash_active_addr then
+        error("could not resolve g_screenshotFlashActive -- this patch may not match your firmware build")
+    end
+    return { g_screenshotFlashActive = flash_active_addr }
+end
+
+register_group(find_screenshot_flash_symbols, {}, { "g_screenshotFlashActive" })
 
 local function find_selection_highlight_symbols()
     local matches = pdfw.find_instructions({
@@ -667,10 +875,15 @@ local function find_selection_highlight_symbols()
     if #matches > 1 then
         error(string.format("SystemMenu_DrawSelectionHighlight is ambiguous (%d matches)", #matches))
     end
-    return { SystemMenu_DrawSelectionHighlight = matches[1] }
+    local insns = pdfw.disasm(matches[1], 16)
+    local nav_gate_addr = literal_pool_value(insns[3])
+    if not nav_gate_addr then
+        error("could not resolve g_iconRowNavGate -- this patch may not match your firmware build")
+    end
+    return { SystemMenu_DrawSelectionHighlight = matches[1], g_iconRowNavGate = nav_gate_addr }
 end
 
-register_group(find_selection_highlight_symbols, { "SystemMenu_DrawSelectionHighlight" }, {})
+register_group(find_selection_highlight_symbols, { "SystemMenu_DrawSelectionHighlight" }, { "g_iconRowNavGate" })
 
 local function find_get_text_width_symbols()
     local matches = pdfw.find_instructions({

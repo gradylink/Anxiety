@@ -1,7 +1,7 @@
 [patch]
-id = "menu_button"
-name = "Menu Button"
-description = "Ground-up reimplementation of the system menu with support for >6 menu items."
+id = "enhanced_menu"
+name = "Enhanced Menu"
+description = "Ground-up reimplementation of the system menu with support for many new features."
 version = "0.0.0"
 manifest = "manifest.lua"
 
