@@ -666,6 +666,26 @@ void menu_render_frame(void) {
         itemY += rowAdvance;
       }
 
+      if (totalRowCount > MENU_VISIBLE_ROWS) {
+        const int32_t barGap = 1;
+        const int32_t barWidth = 2;
+        const int32_t trackTop = 5;
+        const int32_t trackHeight = MENU_VISIBLE_ROWS * 31 - 1;
+
+        const int32_t barX = 400 - barWidth + panelXBase - barGap;
+
+        int32_t thumbHeight = (trackHeight * MENU_VISIBLE_ROWS) / (int32_t)totalRowCount;
+        const int32_t minThumbHeight = 10;
+        if (thumbHeight < minThumbHeight) thumbHeight = minThumbHeight;
+        if (thumbHeight > trackHeight) thumbHeight = trackHeight;
+
+        int32_t scrollRange = (int32_t)totalRowCount - MENU_VISIBLE_ROWS;
+        int32_t thumbTravel = trackHeight - thumbHeight;
+        int32_t thumbY = trackTop + ((scrollRange > 0) ? ((int32_t)scrollOffset * thumbTravel) / scrollRange : 0);
+
+        fillRect(fakeCtx, barX, thumbY, barWidth, thumbHeight, kColorBlack);
+      }
+
       uint8_t *contentPixels = (uint8_t *)(contentBitmap + 0x10);
       uint8_t *contentMaskPlane = contentPixels + bmHeight * bmRowBytes;
       uint8_t *maskPixels = (uint8_t *)(maskBitmap + 0x10);
