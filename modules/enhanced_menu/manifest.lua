@@ -10,7 +10,26 @@ local fw_symbols = load(pdfw.get_blob("common/fw_symbols.lua"))()
 local ram_pool = load(pdfw.get_blob("common/ram_pool.lua"))()
 
 ram_pool.claim_pool()
-local resolve = ram_pool.make_resolve(fw_symbols.resolve)
+
+local MAX_EXT_ENTRIES = 16
+local ENTRY_SIZE = 28
+
+local entries_list_va = pdfw.alloc(MAX_EXT_ENTRIES * ENTRY_SIZE, 4)
+pdfw.write_bytes(entries_list_va, string.rep("\0", MAX_EXT_ENTRIES * ENTRY_SIZE))
+local entries_count_va = pdfw.alloc(4, 4)
+pdfw.write_u32(entries_count_va, 0)
+
+pdfw.registry_register("enhanced_menu_items", 1, { entries_list_va, entries_count_va, MAX_EXT_ENTRIES, 0 })
+pdfw.log(string.format(
+    "enhanced_menu: registered enhanced_menu_items capability (entries_list=%#x entries_count=%#x max=%d)",
+    entries_list_va, entries_count_va, MAX_EXT_ENTRIES))
+
+local function custom_resolve(symbol)
+    if symbol == "g_menuExtItemsList" then return entries_list_va end
+    if symbol == "g_menuExtItemsCount" then return entries_count_va end
+    return fw_symbols.resolve(symbol)
+end
+local resolve = ram_pool.make_resolve(custom_resolve)
 
 local main_syms = load(pdfw.get_blob("main_symbols.lua"))()
 local main = c_module.load_c_module(main_bytes, main_syms, resolve)

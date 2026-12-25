@@ -64,6 +64,42 @@ static VolumeBarAnimState advance_volume_bar_anim(int32_t forceSnap) {
   return state;
 }
 
+#define MAX_MENU_EXT_ITEMS 16
+#define MENU_VISIBLE_ROWS 6
+
+typedef void (*MenuExtAdjustFn)(void);
+
+typedef enum {
+  kMenuExtItemAction = 0,
+  kMenuExtItemCheckbox = 1,
+  kMenuExtItemList = 2,
+} MenuExtItemType;
+
+typedef struct MenuExtItem {
+  char *label;
+  uint32_t type; /// MenuExtItemType
+  int32_t *valuePtr;
+  ConfirmHandlerFn onConfirm; // action & checkbox; nullable
+  MenuExtAdjustFn onAdjust;   // list only; nullable
+  char **listLabels;          // list only
+  uint32_t listCount;         // list only
+} MenuExtItem;
+
+static void menu_ext_list_cycle(MenuExtItem *item, int32_t delta) {
+  if (item->valuePtr == (int32_t *)0 || item->listCount == 0) return;
+  int32_t count = (int32_t)item->listCount;
+  int32_t newIdx = (*item->valuePtr + delta) % count;
+  if (newIdx < 0) newIdx += count;
+  *item->valuePtr = newIdx;
+  if (item->onAdjust != (MenuExtAdjustFn)0) item->onAdjust();
+}
+
+static void menu_ext_checkbox_toggle(MenuExtItem *item) {
+  if (item->valuePtr == (int32_t *)0) return;
+  *item->valuePtr = (*item->valuePtr != 0) ? 0 : 1;
+  if (item->onConfirm != (ConfirmHandlerFn)0) item->onConfirm();
+}
+
 void menu_render_frame(void) {
   uint8_t screenshotFlashActive = *FW_PTR(uint8_t *, g_screenshotFlashActive);
   if (screenshotFlashActive != 0) {
@@ -88,13 +124,24 @@ void menu_render_frame(void) {
   void *ctx = FW_CALL(void *, (void), Graphics_GetCurrentContext);
   int8_t transitionPhase = *FW_PTR(int8_t *, g_menuTransitionPhase);
 
+  MenuExtItem *extItems = FW_PTR(MenuExtItem *, g_menuExtItemsList);
+  uint32_t extCount = *FW_PTR(uint32_t *, g_menuExtItemsCount);
+  if (extCount > MAX_MENU_EXT_ITEMS) extCount = MAX_MENU_EXT_ITEMS;
+
+  uint8_t *menuItemCountPtr = FW_PTR(uint8_t *, g_menuItemCount);
+  uint8_t stockRowCount = *menuItemCountPtr;
+  uint8_t totalRowCount = (uint8_t)(stockRowCount + extCount);
+  *menuItemCountPtr = totalRowCount;
+
   // selection / input handling
   {
     uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
     uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
+    if (realItemCount > 6) realItemCount = 6;
 
     if (transitionPhase == 1) {
       *highlightedIndexPtr = realItemCount;
+      *FW_RAM_PTR(uint8_t *, menuScrollOffset, 1) = 0;
     } else if (transitionPhase == 0) {
       int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
       if (upPressed != 0) {
@@ -157,6 +204,40 @@ void menu_render_frame(void) {
             FW_CALL(void, (int32_t), MenuItem_AdjustValue, 1);
           }
         }
+      } else if (highlightedIndex >= stockRowCount) {
+        uint32_t extIdx = (uint32_t)highlightedIndex - stockRowCount;
+        MenuExtItem *adjustedItem = &extItems[extIdx];
+
+        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
+        if (leftPressed != 0) {
+          *leftPendingFlag = 1;
+        } else {
+          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonRight);
+          if (rightPressed != 0) {
+            *rightPendingFlag = 1;
+          }
+        }
+
+        if (*leftPendingFlag != 0) {
+          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+          if (leftHeld == 0) {
+            *leftPendingFlag = 0;
+            if (adjustedItem->type == (uint32_t)kMenuExtItemList) {
+              menu_ext_list_cycle(adjustedItem, -1);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 1, 0, 0, 0);
+            }
+          }
+        }
+        if (*rightPendingFlag != 0) {
+          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+          if (rightHeld == 0) {
+            *rightPendingFlag = 0;
+            if (adjustedItem->type == (uint32_t)kMenuExtItemList) {
+              menu_ext_list_cycle(adjustedItem, 1);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 0, 0, 0, 0);
+            }
+          }
+        }
       }
 
       int32_t aPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonA);
@@ -170,11 +251,29 @@ void menu_render_frame(void) {
         *navGate = (aHeld != 0) ? 1 : 0;
         if (aHeld == 0) {
           *confirmPendingFlag = 0;
-          uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
-          uint32_t handlerAddr = dispatchTable[highlightedIndex];
-          if (handlerAddr != 0) {
-            ConfirmHandlerFn handler = (ConfirmHandlerFn)handlerAddr;
-            handler();
+          if (highlightedIndex >= stockRowCount) {
+            uint32_t extIdx = (uint32_t)highlightedIndex - stockRowCount;
+            MenuExtItem *confirmedItem = &extItems[extIdx];
+            if (confirmedItem->type == (uint32_t)kMenuExtItemList) {
+              menu_ext_list_cycle(confirmedItem, 1);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+            } else if (confirmedItem->type == (uint32_t)kMenuExtItemCheckbox) {
+              menu_ext_checkbox_toggle(confirmedItem);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+            } else {
+              ConfirmHandlerFn confirmFn = confirmedItem->onConfirm;
+              if (confirmFn != (ConfirmHandlerFn)0) {
+                confirmFn();
+                FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+              }
+            }
+          } else {
+            uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
+            uint32_t handlerAddr = dispatchTable[highlightedIndex];
+            if (handlerAddr != 0) {
+              ConfirmHandlerFn handler = (ConfirmHandlerFn)handlerAddr;
+              handler();
+            }
           }
         }
       } else {
@@ -216,6 +315,21 @@ void menu_render_frame(void) {
     } else {
       *statusCheckCounter = (uint8_t)(*statusCheckCounter - 1);
     }
+  }
+
+  uint8_t *scrollOffsetPtr = FW_RAM_PTR(uint8_t *, menuScrollOffset, 1);
+  {
+    uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
+    uint8_t scrollOffset = *scrollOffsetPtr;
+    if (highlightedIndex < scrollOffset) {
+      scrollOffset = highlightedIndex;
+    } else if (highlightedIndex >= (uint8_t)(scrollOffset + MENU_VISIBLE_ROWS)) {
+      scrollOffset = (uint8_t)(highlightedIndex - MENU_VISIBLE_ROWS + 1);
+    }
+    if (totalRowCount > MENU_VISIBLE_ROWS && scrollOffset > (uint8_t)(totalRowCount - MENU_VISIBLE_ROWS)) {
+      scrollOffset = (uint8_t)(totalRowCount - MENU_VISIBLE_ROWS);
+    }
+    *scrollOffsetPtr = scrollOffset;
   }
 
   int16_t panelXBase = *FW_PTR(int16_t *, g_menuPanelXBase);
@@ -277,8 +391,8 @@ void menu_render_frame(void) {
     StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
     SetClipRectFn setClipRect = FW_PTR(SetClipRectFn, Graphics_SetClipRectClamped);
 
-    uint8_t rowCount = *FW_PTR(uint8_t *, g_menuItemCount);
     uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
+    if (realItemCount > 6) realItemCount = 6;
     char **labelPtrs = FW_PTR(char **, g_menuItemLabelPtrs);
     void *activeFont = FW_CALL(void *, (void *), GetActiveIconImageOrDefault, ctx);
     void *listValueFont = FW_CALL(void *, (void), GetActiveIconContextOrDefault);
@@ -342,9 +456,15 @@ void menu_render_frame(void) {
         );
       }
 
+      uint8_t scrollOffset = *scrollOffsetPtr;
+      int32_t scrollPixelBase = FW_CALL(int32_t, (int32_t), SystemMenu_IndexToY, (int32_t)scrollOffset) - FW_CALL(int32_t, (int32_t), SystemMenu_IndexToY, 0);
+
+      int32_t drawEnd = (int32_t)scrollOffset + MENU_VISIBLE_ROWS;
+      if (drawEnd > (int32_t)totalRowCount) drawEnd = (int32_t)totalRowCount;
+
       int32_t itemY = 5;
       int32_t i;
-      for (i = 0; i < (int32_t)rowCount; i++) {
+      for (i = (int32_t)scrollOffset; i < drawEnd; i++) {
         float term1 = ((float)itemY - 6.0f) / 228.0f;
         float panelXBaseScaled = (float)panelXBase * (1.0f + term1);
         float slideTerm = (float)((int32_t)iconRowSlide - 200) * term1;
@@ -352,12 +472,34 @@ void menu_render_frame(void) {
 
         fillRect(fakeCtx, itemX - itemPadding, itemY, itemWidth, 31, kColorWhite);
 
-        char *label = labelPtrs[i];
+        MenuExtItem *extItem = (i >= (int32_t)stockRowCount) ? &extItems[i - (int32_t)stockRowCount] : (MenuExtItem *)0;
+        char *label = (extItem != (MenuExtItem *)0) ? extItem->label : labelPtrs[i];
+        int32_t hasValueColumn = (extItem != (MenuExtItem *)0)
+                                   ? (extItem->type == (uint32_t)kMenuExtItemCheckbox || extItem->type == (uint32_t)kMenuExtItemList)
+                                   : (i < (int32_t)realItemCount && (itemsArray[i]->type == kSystemMenuItemCheckbox || itemsArray[i]->type == kSystemMenuItemList));
+
         int32_t labelWidth = 0;
         if (label != (char *)0) {
           void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
           int32_t labelLen = strLen(label);
-          labelWidth = drawText(fakeCtx, font, label, labelLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
+          int32_t labelMaxWidth = hasValueColumn ? 150 : 174;
+          int32_t fullWidth =
+            FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, font, label, labelLen, kUTF8Encoding, 0, 0, (void *)0);
+          int32_t drawLen = labelLen;
+          if (fullWidth > labelMaxWidth) {
+            int32_t lo = 0;
+            int32_t hi = labelLen;
+            while (lo < hi) {
+              int32_t mid = (lo + hi + 1) / 2;
+              int32_t w =
+                FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, font, label, mid, kUTF8Encoding, 0, 0, (void *)0);
+              if (w <= labelMaxWidth) lo = mid;
+              else hi = mid - 1;
+            }
+            drawLen = lo;
+            while (drawLen > 0 && ((uint8_t)label[drawLen] & 0xC0) == 0x80) drawLen--;
+          }
+          labelWidth = drawText(fakeCtx, font, label, drawLen, kUTF8Encoding, itemX, itemY, 0, 0, 0, kWrapClip);
         }
 
         if (i < (int32_t)realItemCount) {
@@ -381,6 +523,51 @@ void menu_render_frame(void) {
             SystemMenuValueList *list = item->list;
             if (listIndex >= 0 && list != (SystemMenuValueList *)0 && (uint32_t)listIndex < list->count) {
               char *valueLabel = list->labels[listIndex];
+              if (valueLabel != (char *)0) {
+                void *valueFont = listValueFont;
+                int32_t valueLen = strLen(valueLabel);
+                int32_t valueWidth = FW_CALL(
+                  int32_t,
+                  (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
+                  Graphics_GetTextWidth,
+                  valueFont,
+                  valueLabel,
+                  valueLen,
+                  kUTF8Encoding,
+                  0,
+                  0,
+                  (void *)0
+                );
+                int32_t valueX = itemX + 0xae - valueWidth;
+                setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
+                drawText(fakeCtx, valueFont, valueLabel, valueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
+                setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
+              }
+            }
+          }
+        } else if (extItem != (MenuExtItem *)0) {
+          if (extItem->type == (uint32_t)kMenuExtItemCheckbox) {
+            void *icon = (*extItem->valuePtr > 0) ? checkedIcon : uncheckedIcon;
+            FW_CALL(
+              void,
+              (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
+              Graphics_DrawBitmap_WithOffsetAndContext,
+              fakeCtx,
+              (uint32_t)icon,
+              itemX + 154,
+              itemY + 3,
+              0,
+              0,
+              0
+            );
+          } else if (extItem->type == (uint32_t)kMenuExtItemList) {
+            int32_t listIndex = *extItem->valuePtr;
+            if (listIndex < 0 || (uint32_t)listIndex >= extItem->listCount) {
+              listIndex = 0;
+              *extItem->valuePtr = 0;
+            }
+            {
+              char *valueLabel = extItem->listLabels[listIndex];
               if (valueLabel != (char *)0) {
                 void *valueFont = listValueFont;
                 int32_t valueLen = strLen(valueLabel);
@@ -459,7 +646,7 @@ void menu_render_frame(void) {
               selY -= 3;
             }
           } else {
-            int16_t slideY = *FW_PTR(int16_t *, g_menuSlideY);
+            int16_t slideY = (int16_t)(*FW_PTR(int16_t *, g_menuSlideY) - scrollPixelBase);
             selH = 34;
             selY = slideY + 1;
             if (slidePhase != 1) {
@@ -571,4 +758,6 @@ void menu_render_frame(void) {
       );
     }
   }
+
+  *menuItemCountPtr = stockRowCount;
 }

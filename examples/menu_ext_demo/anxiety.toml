@@ -1,0 +1,28 @@
+[patch]
+id = "menu_ext_demo"
+name = "Menu Extension Demo"
+description = "Demo of enhanced_menu's extensible menu-items API."
+version = "0.0.0"
+manifest = "manifest.lua"
+
+[[blobs]]
+name = "common/c_module.lua"
+path = "../../modules/common/c_module.lua"
+
+[[blobs]]
+name = "common/fw_symbols.lua"
+path = "../../modules/common/fw_symbols.lua"
+
+[[blobs]]
+name = "common/ram_pool.lua"
+path = "../../modules/common/ram_pool.lua"
+
+[[blobs]]
+name = "common/enhanced_menu_api.lua"
+path = "../../modules/common/enhanced_menu_api.lua"
+
+[[c_files]]
+sources = ["main.c"]
+out = "main.bin"
+symbols = "main_symbols.lua"
+include_dirs = ["../../modules/common"]
