@@ -2,6 +2,9 @@
 
 A small C++ library and CLI for patching a decrypted Playdate firmware.
 
+> [!NOTE]
+> Due to rapid development this README will likely be outdated at times.
+
 > [!WARNING]
 > Anxiety does not work out of the box, it is intentionally missing the crypto
 > system used to decrypt and re-encrypt the `pdfw` firmware file.
