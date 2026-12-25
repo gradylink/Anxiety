@@ -40,5 +40,3 @@ example that NOPs two gating instructions in a real firmware function.
 ## Docs
 
 - [docs/FORMAT.md](docs/FORMAT.md) — the `.anxp` container format
-- [docs/PATCH_API.md](docs/PATCH_API.md) — the `pdfw.*` Lua API a manifest runs
-  against
