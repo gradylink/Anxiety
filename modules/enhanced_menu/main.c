@@ -28,6 +28,16 @@ static int32_t label_equals(const char *label, const char *expected) {
   return label[i] == 0;
 }
 
+static int32_t anchor_label_matches(const char *rowLabel, const char *anchorLabel) {
+  if (label_equals(anchorLabel, "screenshot")) {
+    return label_equals(rowLabel, "screenshot") || label_equals(rowLabel, "saved");
+  }
+  if (label_equals(anchorLabel, "screenshot-only")) {
+    return label_equals(rowLabel, "screenshot");
+  }
+  return label_equals(rowLabel, anchorLabel);
+}
+
 typedef struct {
   int32_t oldBars;
   int32_t newBars;
@@ -182,7 +192,7 @@ void menu_render_frame(void) {
         int32_t v;
         for (v = (int32_t)realItemCount; v < virtualCount; v++) {
           char *rowLabel = virtualRows[v].isExt ? virtualRows[v].extItem->label : labelPtrs[virtualRows[v].nativeIndex];
-          if (rowLabel != (char *)0 && label_equals(rowLabel, item->anchorLabel)) {
+          if (rowLabel != (char *)0 && anchor_label_matches(rowLabel, item->anchorLabel)) {
             insertAt = (item->anchorBefore != 0) ? v : v + 1;
             break;
           }
