@@ -75,6 +75,12 @@ typedef enum {
   kMenuExtItemList = 2,
 } MenuExtItemType;
 
+typedef enum {
+  kMenuExtVisibilityBoth = 0,
+  kMenuExtVisibilityLauncher = 1,
+  kMenuExtVisibilityGame = 2,
+} MenuExtVisibility;
+
 typedef struct MenuExtItem {
   char *label;
   uint32_t type; /// MenuExtItemType
@@ -83,7 +89,20 @@ typedef struct MenuExtItem {
   MenuExtAdjustFn onAdjust;   // list only; nullable
   char **listLabels;          // list only
   uint32_t listCount;         // list only
+  char *anchorLabel;          // nullable; splice next to this label, else append at the end
+  uint32_t anchorBefore;      // 1 = before anchorLabel, 0 = after
+  uint32_t visibility;        /// MenuExtVisibility
 } MenuExtItem;
+
+#define MAX_VIRTUAL_ROWS (16 + MAX_MENU_EXT_ITEMS)
+
+typedef struct VirtualRow {
+  int32_t isExt;
+  union {
+    int32_t nativeIndex;
+    MenuExtItem *extItem;
+  };
+} VirtualRow;
 
 static void menu_ext_list_cycle(MenuExtItem *item, int32_t delta) {
   if (item->valuePtr == (int32_t *)0 || item->listCount == 0) return;
@@ -130,14 +149,60 @@ void menu_render_frame(void) {
 
   uint8_t *menuItemCountPtr = FW_PTR(uint8_t *, g_menuItemCount);
   uint8_t stockRowCount = *menuItemCountPtr;
-  uint8_t totalRowCount = (uint8_t)(stockRowCount + extCount);
+
+  uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
+  if (realItemCount > 6) realItemCount = 6;
+
+  char **labelPtrs = FW_PTR(char **, g_menuItemLabelPtrs);
+  void *listDescriptor = *FW_PTR(void **, g_menuItemListPtr);
+  SystemMenuItem **itemsArray = (listDescriptor != (void *)0) ? *(SystemMenuItem ***)listDescriptor : (SystemMenuItem **)0;
+
+  char *runningBundleId = FW_CALL(char *, (void), GetRunningGameBundleId);
+  int32_t isLauncher = (runningBundleId != (char *)0) && label_equals(runningBundleId, "com.panic.launcher");
+
+  VirtualRow virtualRows[MAX_VIRTUAL_ROWS];
+  int32_t virtualCount = 0;
+  {
+    int32_t k;
+    for (k = 0; k < (int32_t)stockRowCount && virtualCount < MAX_VIRTUAL_ROWS; k++) {
+      virtualRows[virtualCount].isExt = 0;
+      virtualRows[virtualCount].nativeIndex = k;
+      virtualCount++;
+    }
+
+    uint32_t e;
+    for (e = 0; e < extCount; e++) {
+      MenuExtItem *item = &extItems[e];
+      if (item->visibility == (uint32_t)kMenuExtVisibilityLauncher && !isLauncher) continue;
+      if (item->visibility == (uint32_t)kMenuExtVisibilityGame && isLauncher) continue;
+      if (virtualCount >= MAX_VIRTUAL_ROWS) break;
+
+      int32_t insertAt = virtualCount;
+      if (item->anchorLabel != (char *)0) {
+        int32_t v;
+        for (v = (int32_t)realItemCount; v < virtualCount; v++) {
+          char *rowLabel = virtualRows[v].isExt ? virtualRows[v].extItem->label : labelPtrs[virtualRows[v].nativeIndex];
+          if (rowLabel != (char *)0 && label_equals(rowLabel, item->anchorLabel)) {
+            insertAt = (item->anchorBefore != 0) ? v : v + 1;
+            break;
+          }
+        }
+      }
+
+      int32_t v;
+      for (v = virtualCount; v > insertAt; v--) virtualRows[v] = virtualRows[v - 1];
+      virtualRows[insertAt].isExt = 1;
+      virtualRows[insertAt].extItem = item;
+      virtualCount++;
+    }
+  }
+
+  uint8_t totalRowCount = (uint8_t)virtualCount;
   *menuItemCountPtr = totalRowCount;
 
   // selection / input handling
   {
     uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
-    uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
-    if (realItemCount > 6) realItemCount = 6;
 
     if (transitionPhase == 1) {
       *highlightedIndexPtr = realItemCount;
@@ -158,7 +223,9 @@ void menu_render_frame(void) {
       uint8_t *leftPendingFlag = FW_RAM_PTR(uint8_t *, leftAdjustPendingFlag, 1);
       uint8_t *rightPendingFlag = FW_RAM_PTR(uint8_t *, rightAdjustPendingFlag, 1);
 
-      if (highlightedIndex == realItemCount) {
+      int32_t isVolumeRow = !virtualRows[highlightedIndex].isExt && virtualRows[highlightedIndex].nativeIndex == (int32_t)realItemCount;
+
+      if (isVolumeRow) {
         const int32_t holdFramesToJump = 20;
         const uint8_t holdJumpedSentinel = 0xFF;
         int32_t leftHeldNow = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
@@ -204,9 +271,8 @@ void menu_render_frame(void) {
             FW_CALL(void, (int32_t), MenuItem_AdjustValue, 1);
           }
         }
-      } else if (highlightedIndex >= stockRowCount) {
-        uint32_t extIdx = (uint32_t)highlightedIndex - stockRowCount;
-        MenuExtItem *adjustedItem = &extItems[extIdx];
+      } else if (virtualRows[highlightedIndex].isExt) {
+        MenuExtItem *adjustedItem = virtualRows[highlightedIndex].extItem;
 
         int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
         if (leftPressed != 0) {
@@ -251,9 +317,8 @@ void menu_render_frame(void) {
         *navGate = (aHeld != 0) ? 1 : 0;
         if (aHeld == 0) {
           *confirmPendingFlag = 0;
-          if (highlightedIndex >= stockRowCount) {
-            uint32_t extIdx = (uint32_t)highlightedIndex - stockRowCount;
-            MenuExtItem *confirmedItem = &extItems[extIdx];
+          if (virtualRows[highlightedIndex].isExt) {
+            MenuExtItem *confirmedItem = virtualRows[highlightedIndex].extItem;
             if (confirmedItem->type == (uint32_t)kMenuExtItemList) {
               menu_ext_list_cycle(confirmedItem, 1);
               FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
@@ -269,7 +334,7 @@ void menu_render_frame(void) {
             }
           } else {
             uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
-            uint32_t handlerAddr = dispatchTable[highlightedIndex];
+            uint32_t handlerAddr = dispatchTable[virtualRows[highlightedIndex].nativeIndex];
             if (handlerAddr != 0) {
               ConfirmHandlerFn handler = (ConfirmHandlerFn)handlerAddr;
               handler();
@@ -391,9 +456,6 @@ void menu_render_frame(void) {
     StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
     SetClipRectFn setClipRect = FW_PTR(SetClipRectFn, Graphics_SetClipRectClamped);
 
-    uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
-    if (realItemCount > 6) realItemCount = 6;
-    char **labelPtrs = FW_PTR(char **, g_menuItemLabelPtrs);
     void *activeFont = FW_CALL(void *, (void *), GetActiveIconImageOrDefault, ctx);
     void *listValueFont = FW_CALL(void *, (void), GetActiveIconContextOrDefault);
     void *defaultListFont = *FW_PTR(void **, g_menuDefaultListFont);
@@ -403,9 +465,6 @@ void menu_render_frame(void) {
     VolumeBarAnimState volumeBarAnim = advance_volume_bar_anim(transitionPhase == 1);
 
     uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
-
-    void *listDescriptor = *FW_PTR(void **, g_menuItemListPtr);
-    SystemMenuItem **itemsArray = (listDescriptor != (void *)0) ? *(SystemMenuItem ***)listDescriptor : (SystemMenuItem **)0;
 
     const int32_t itemPadding = 10;
     const int32_t itemWidth = 190;
@@ -472,8 +531,15 @@ void menu_render_frame(void) {
 
         fillRect(fakeCtx, itemX - itemPadding, itemY, itemWidth, 31, kColorWhite);
 
-        MenuExtItem *extItem = (i >= (int32_t)stockRowCount) ? &extItems[i - (int32_t)stockRowCount] : (MenuExtItem *)0;
-        char *label = (extItem != (MenuExtItem *)0) ? extItem->label : labelPtrs[i];
+        MenuExtItem *extItem = virtualRows[i].isExt ? virtualRows[i].extItem : (MenuExtItem *)0;
+        char *label;
+        if (extItem != (MenuExtItem *)0) {
+          label = extItem->label;
+        } else if (i < (int32_t)realItemCount) {
+          label = labelPtrs[i];
+        } else {
+          label = labelPtrs[virtualRows[i].nativeIndex];
+        }
         int32_t hasValueColumn = (extItem != (MenuExtItem *)0)
                                    ? (extItem->type == (uint32_t)kMenuExtItemCheckbox || extItem->type == (uint32_t)kMenuExtItemList)
                                    : (i < (int32_t)realItemCount && (itemsArray[i]->type == kSystemMenuItemCheckbox || itemsArray[i]->type == kSystemMenuItemList));

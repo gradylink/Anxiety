@@ -948,6 +948,30 @@ end
 
 register_group(find_play_ui_sound_effect_symbols, { "PlayUiSoundEffect" }, {})
 
+local function find_bundle_id_symbols()
+    local matches = pdfw.find_instructions({
+        "bl #?",
+        "ldr r1, [pc, #?]",
+        "mov sb, r0",
+        "bl #?",
+    })
+    if #matches == 0 then
+        error(
+            "could not find the running-game bundle-id check site -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the running-game bundle-id check site is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 10)
+    local get_bundle_id_va = branch_target(insns[1])
+    if not get_bundle_id_va then
+        error("could not resolve GetRunningGameBundleId -- this patch may not match your firmware build")
+    end
+    return { GetRunningGameBundleId = get_bundle_id_va }
+end
+
+register_group(find_bundle_id_symbols, { "GetRunningGameBundleId" }, {})
+
 
 function M.resolve(symbol)
     local group = SYMBOL_GROUPS[symbol]

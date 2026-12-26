@@ -12,14 +12,14 @@ local ram_pool = load(pdfw.get_blob("common/ram_pool.lua"))()
 ram_pool.claim_pool()
 
 local MAX_EXT_ENTRIES = 16
-local ENTRY_SIZE = 28
+local ENTRY_SIZE = 40
 
 local entries_list_va = pdfw.alloc(MAX_EXT_ENTRIES * ENTRY_SIZE, 4)
 pdfw.write_bytes(entries_list_va, string.rep("\0", MAX_EXT_ENTRIES * ENTRY_SIZE))
 local entries_count_va = pdfw.alloc(4, 4)
 pdfw.write_u32(entries_count_va, 0)
 
-pdfw.registry_register("enhanced_menu_items", 1, { entries_list_va, entries_count_va, MAX_EXT_ENTRIES, 0 })
+pdfw.registry_register("enhanced_menu_items", 2, { entries_list_va, entries_count_va, MAX_EXT_ENTRIES, 0 })
 pdfw.log(string.format(
     "enhanced_menu: registered enhanced_menu_items capability (entries_list=%#x entries_count=%#x max=%d)",
     entries_list_va, entries_count_va, MAX_EXT_ENTRIES))

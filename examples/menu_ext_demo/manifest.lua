@@ -35,4 +35,22 @@ enhanced_menu_api.add_list_entry {
 }
 enhanced_menu_api.add_action_entry { label = "Demo Action 2", on_confirm_va = main.demo_action2_confirm }
 
-pdfw.log("menu_ext_demo: added 4 demo entries via enhanced_menu_api")
+enhanced_menu_api.add_action_entry {
+    label = "Demo Before Screenshot",
+    on_confirm_va = main.demo_before_screenshot_confirm,
+    anchor_label = "screenshot",
+    anchor_position = "before",
+    visibility = "game",
+}
+enhanced_menu_api.add_action_entry {
+    label = "Demo Launcher Only",
+    on_confirm_va = main.demo_launcher_only_confirm,
+    visibility = "launcher",
+}
+enhanced_menu_api.add_action_entry {
+    label = "Demo Game Only",
+    on_confirm_va = main.demo_game_only_confirm,
+    visibility = "game",
+}
+
+pdfw.log("menu_ext_demo: added 7 demo entries via enhanced_menu_api")
