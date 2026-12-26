@@ -5,7 +5,13 @@
 // clang-format off
 #define FW_ADDR(sym) ({ \
   uint32_t _a; \
-  __asm__ volatile ("ldr %0, =" #sym : "=r"(_a)); \
+  __asm__ volatile ( \
+    "ldr %0, 1f\n\t" \
+    "b 2f\n\t" \
+    ".p2align 2\n\t" \
+    "1: .word " #sym "\n\t" \
+    "2:\n\t" \
+    : "=r"(_a)); \
   _a; \
 })
 // clang-format on

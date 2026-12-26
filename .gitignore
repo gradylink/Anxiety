@@ -2,6 +2,7 @@ build/
 build-*/
 .cache/
 .DS_Store
+*.pdx
 
 # I do not currently have permission to redistribute the method used to get decrypted pdfw files
 src/crypto.cpp

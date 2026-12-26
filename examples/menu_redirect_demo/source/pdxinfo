@@ -1,0 +1,6 @@
+name=Menu Redirect Demo
+author=anxiety
+description=Exercises playdate.menu add*MenuItem past the native item cap
+bundleID=link.grady.anxiety.menuredirectdemo
+version=1.0
+buildNumber=1

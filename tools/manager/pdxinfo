@@ -1,5 +1,5 @@
 name=Anxiety Manager
 author=Grady Link
 description=Manager for Anxiety patches.
-bundleID=link.grady.anxiety
+bundleID=link.grady.anxiety.manager
 version=0.0.0

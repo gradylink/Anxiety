@@ -926,6 +926,289 @@ end
 
 register_group(find_menu_item_adjust_value_symbols, { "MenuItem_AdjustValue" }, {})
 
+local function find_create_menu_item_symbols()
+    local matches = pdfw.find_instructions({
+        "push.w {r3, r4, r5, r6, r7, r8, sb, lr}",
+        "mov r6, r1",
+        "movs r1, #1",
+        "mov r5, r0",
+        "bl ?",
+    })
+    if #matches == 0 then
+        error("could not find CreateMenuItem -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("CreateMenuItem is ambiguous (%d matches)", #matches))
+    end
+    local create_menu_item_va = matches[1]
+    local insns = pdfw.disasm(create_menu_item_va, 0x198)
+
+    local get_menu_list_struct_va = branch_target(insns[5])
+    local lua_check_string_va = branch_target(insns[20])
+    local create_menu_item_struct_va = branch_target(insns[28])
+    local get_state_value_va = branch_target(insns[40])
+    local set_item_value_from_arg_va = branch_target(insns[45])
+    local lua_registry_index = literal_pool_value(insns[52])
+    local ref_lua_arg_helper_va = branch_target(insns[54])
+    local finalize_menu_item_maybe_va = branch_target(insns[57])
+    local item_userdata_type_tag = literal_pool_value(insns[58])
+    local push_native_object_as_userdata_va = branch_target(insns[61])
+    local lua_push_nil_va = branch_target(insns[63])
+    local lua_push_string_va = branch_target(insns[74])
+    local realloc_or_alloc_va = branch_target(insns[86])
+    local dynarray_init_va = branch_target(insns[89])
+    local current_lua_state_addr = literal_pool_value(insns[90])
+    local graphics_release_handle_va = branch_target(insns[106])
+    local dynarray_clear_va = branch_target(insns[111])
+    local lua_rawlen_va = branch_target(insns[120])
+    local lua_throw_error_va = branch_target(insns[126])
+    local lua_rawgeti_va = branch_target(insns[134])
+    local alloc_string_handle_va = branch_target(insns[140])
+    local dynarray_pushback_va = branch_target(insns[143])
+    local lua_settop_va = branch_target(insns[146])
+    local options_not_table_error = literal_pool_value(insns[72])
+    local options_needs_two_entries_error = literal_pool_value(insns[124])
+    local cap_or_not_ready_error = literal_pool_value(insns[156])
+
+    if not (get_menu_list_struct_va and lua_check_string_va and create_menu_item_struct_va
+            and get_state_value_va and set_item_value_from_arg_va and lua_registry_index
+            and ref_lua_arg_helper_va and finalize_menu_item_maybe_va and item_userdata_type_tag
+            and push_native_object_as_userdata_va and lua_push_nil_va and lua_push_string_va
+            and realloc_or_alloc_va and dynarray_init_va and current_lua_state_addr
+            and graphics_release_handle_va and dynarray_clear_va and lua_rawlen_va
+            and lua_throw_error_va and lua_rawgeti_va and alloc_string_handle_va
+            and dynarray_pushback_va and lua_settop_va and options_not_table_error
+            and options_needs_two_entries_error and cap_or_not_ready_error)
+    then
+        error(
+            "CreateMenuItem's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    local cmis_insns = pdfw.disasm(create_menu_item_struct_va, 0x40)
+    local graphics_alloc_handle_va = branch_target(cmis_insns[6])
+    local menu_item_init_title_strings_va = branch_target(cmis_insns[19])
+    if not (graphics_alloc_handle_va and menu_item_init_title_strings_va) then
+        error(
+            "CreateMenuItemStruct's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        CreateMenuItem = create_menu_item_va,
+        GetMenuListStruct = get_menu_list_struct_va,
+        Lua_CheckString = lua_check_string_va,
+        CreateMenuItemStruct = create_menu_item_struct_va,
+        GetStateValue = get_state_value_va,
+        SetItemValueFromArg = set_item_value_from_arg_va,
+        RefLuaArgHelper = ref_lua_arg_helper_va,
+        FinalizeMenuItemMaybe = finalize_menu_item_maybe_va,
+        PushNativeObjectAsUserdata = push_native_object_as_userdata_va,
+        Lua_PushNil = lua_push_nil_va,
+        Lua_PushString = lua_push_string_va,
+        ReallocOrAlloc = realloc_or_alloc_va,
+        DynArray_Init = dynarray_init_va,
+        Graphics_ReleaseHandle = graphics_release_handle_va,
+        DynArray_Clear = dynarray_clear_va,
+        Lua_RawLen = lua_rawlen_va,
+        Lua_ThrowError = lua_throw_error_va,
+        Lua_RawGetI = lua_rawgeti_va,
+        AllocStringHandle = alloc_string_handle_va,
+        DynArray_PushBack = dynarray_pushback_va,
+        Lua_SetTop = lua_settop_va,
+        Graphics_AllocHandle = graphics_alloc_handle_va,
+        MenuItem_InitTitleStrings = menu_item_init_title_strings_va,
+        LUA_REGISTRYINDEX = lua_registry_index,
+        g_menuItemUserdataTypeTag = item_userdata_type_tag,
+        g_currentLuaState = current_lua_state_addr,
+        g_menuOptionsNotTableError = options_not_table_error,
+        g_menuOptionsNeedsTwoEntriesError = options_needs_two_entries_error,
+        g_menuCapOrNotReadyError = cap_or_not_ready_error,
+    }
+end
+
+register_group(find_create_menu_item_symbols,
+    {
+        "CreateMenuItem", "GetMenuListStruct", "Lua_CheckString", "CreateMenuItemStruct",
+        "GetStateValue", "SetItemValueFromArg", "RefLuaArgHelper", "FinalizeMenuItemMaybe",
+        "PushNativeObjectAsUserdata", "Lua_PushNil", "Lua_PushString", "ReallocOrAlloc",
+        "DynArray_Init", "Graphics_ReleaseHandle", "DynArray_Clear", "Lua_RawLen",
+        "Lua_ThrowError", "Lua_RawGetI", "AllocStringHandle", "DynArray_PushBack",
+        "Lua_SetTop", "Graphics_AllocHandle", "MenuItem_InitTitleStrings",
+    },
+    {
+        "LUA_REGISTRYINDEX", "g_menuItemUserdataTypeTag", "g_currentLuaState",
+        "g_menuOptionsNotTableError", "g_menuOptionsNeedsTwoEntriesError", "g_menuCapOrNotReadyError",
+    }
+)
+
+local function find_add_menu_item_stub_symbols()
+    local matches = pdfw.find_instructions({
+        "movs r1, #2",
+        "b.w ?",
+        "movs r1, #1",
+        "b.w ?",
+        "movs r1, #0",
+        "b.w ?",
+    })
+    if #matches == 0 then
+        error(
+            "could not find the addMenuItem/addCheckmarkMenuItem/addOptionsMenuItem stubs -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the add*MenuItem stubs are ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 0x10)
+    return {
+        Lua_AddOptionsMenuItem = insns[1].address,
+        Lua_AddCheckmarkMenuItem = insns[3].address,
+        Lua_AddMenuItem = insns[5].address,
+    }
+end
+
+register_group(find_add_menu_item_stub_symbols,
+    { "Lua_AddOptionsMenuItem", "Lua_AddCheckmarkMenuItem", "Lua_AddMenuItem" }, {})
+
+local function find_lua_remove_menu_item_symbols()
+    local matches = pdfw.find_instructions({
+        -- LuaRemoveAllMenuItems
+        "movs r1, #1",
+        "push {r3, lr}",
+        "bl ?",
+        "bl ?",
+        "movs r0, #0",
+        "pop {r3, pc}",
+        -- LuaRemoveMenuItem, immediately following
+        "push {r3, r4, r5, lr}",
+        "movs r1, #1",
+        "mov r5, r0",
+        "bl ?",
+        "mov r4, r0",
+        "movs r1, #2",
+        "mov r0, r5",
+        "bl ?",
+        "mov r1, r0",
+        "mov r0, r4",
+        "bl ?",
+        "movs r0, #0",
+        "pop {r3, r4, r5, pc}",
+    })
+    if #matches == 0 then
+        error(
+            "could not find LuaRemoveAllMenuItems/LuaRemoveMenuItem -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("LuaRemoveAllMenuItems/LuaRemoveMenuItem is ambiguous (%d matches)", #matches))
+    end
+    local lua_remove_all_menu_items_va = matches[1]
+    local insns = pdfw.disasm(lua_remove_all_menu_items_va, 0x30)
+
+    local clear_native_list_va = branch_target(insns[4])
+    local lua_remove_menu_item_va = insns[7].address
+    local get_item_from_arg_va = branch_target(insns[14])
+    local remove_from_list_and_release_va = branch_target(insns[17])
+    if not (clear_native_list_va and get_item_from_arg_va and remove_from_list_and_release_va) then
+        error(
+            "LuaRemoveAllMenuItems/LuaRemoveMenuItem's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    local rfl_insns = pdfw.disasm(remove_from_list_and_release_va, 0x20)
+    local release_ref_va = branch_target(rfl_insns[9])
+    if not release_ref_va then
+        error(
+            "MenuItem_RemoveFromListAndRelease's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        LuaRemoveAllMenuItems = lua_remove_all_menu_items_va,
+        MenuItem_ClearNativeList = clear_native_list_va,
+        LuaRemoveMenuItem = lua_remove_menu_item_va,
+        GetItemFromArg = get_item_from_arg_va,
+        MenuItem_RemoveFromListAndRelease = remove_from_list_and_release_va,
+        MenuItem_ReleaseRef = release_ref_va,
+    }
+end
+
+register_group(find_lua_remove_menu_item_symbols,
+    {
+        "LuaRemoveAllMenuItems", "MenuItem_ClearNativeList", "LuaRemoveMenuItem", "GetItemFromArg",
+        "MenuItem_RemoveFromListAndRelease", "MenuItem_ReleaseRef",
+    }, {})
+
+local function find_lua_get_menu_items_symbols()
+    local matches = pdfw.find_instructions({
+        "push {r0, r1, r2, r4, r5, r6, r7, lr}",
+        "mov r6, r0",
+        "movs r1, #1",
+        "movs r4, #0",
+        "ldr r7, [pc, #?]",
+        "bl ?",
+    })
+    if #matches == 0 then
+        error("could not find Lua_getMenuItems -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("Lua_getMenuItems is ambiguous (%d matches)", #matches))
+    end
+    local lua_get_menu_items_va = matches[1]
+    local insns = pdfw.disasm(lua_get_menu_items_va, 0x50)
+
+    local build_table_iter_ctx_va = branch_target(insns[11])
+    local table_insert_at_index_va = branch_target(insns[31])
+    if not (build_table_iter_ctx_va and table_insert_at_index_va) then
+        error(
+            "Lua_getMenuItems' internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        Lua_getMenuItems = lua_get_menu_items_va,
+        BuildTableIterCtx = build_table_iter_ctx_va,
+        TableInsertAtIndex = table_insert_at_index_va,
+    }
+end
+
+register_group(find_lua_get_menu_items_symbols,
+    { "Lua_getMenuItems", "BuildTableIterCtx", "TableInsertAtIndex" }, {})
+
+local function find_fire_dirty_callbacks_symbols()
+    local matches = pdfw.find_instructions({
+        "push.w {r4, r5, r6, r7, r8, sb, lr}",
+        "sub sp, #0x1c",
+        "movs r5, #0",
+        "ldrh r1, [r0, #4]",
+        "mov r6, r0",
+        "add r4, sp, #0xc",
+        "mov r8, r5",
+        "bl ?",
+    })
+    if #matches == 0 then
+        error(
+            "could not find SystemMenu_FireDirtyMenuItemCallbacks -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("SystemMenu_FireDirtyMenuItemCallbacks is ambiguous (%d matches)", #matches))
+    end
+    local insns = pdfw.disasm(matches[1], 0x160)
+
+    local lua_rawgeti_va = branch_target(insns[46])
+    local lua_protected_call_va = branch_target(insns[56])
+    local post_bool_result_event_va = branch_target(insns[70])
+    local lua_push_string_va = branch_target(insns[77])
+
+    if not (lua_rawgeti_va and lua_protected_call_va and post_bool_result_event_va and lua_push_string_va) then
+        error(
+            "SystemMenu_FireDirtyMenuItemCallbacks' internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        Lua_ProtectedCall = lua_protected_call_va,
+        Lua_RawGetI = lua_rawgeti_va,
+        PostBoolResultEvent = post_bool_result_event_va,
+        Lua_PushString = lua_push_string_va,
+    }
+end
+
+register_group(find_fire_dirty_callbacks_symbols,
+    { "Lua_ProtectedCall", "PostBoolResultEvent" }, {})
+
 local function find_play_ui_sound_effect_symbols()
     local matches = pdfw.find_instructions({
         "push {r0, r1, r2, r3, r4, r5, r6, lr}",

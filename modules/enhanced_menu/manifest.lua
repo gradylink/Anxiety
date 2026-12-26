@@ -59,3 +59,33 @@ pdfw.write_bytes(call_site_va, pdfw.assemble(call_site_va, string.format("b.w 0x
 pdfw.log(string.format(
     "enhanced_menu: redirected SystemMenu_RenderFrame call at 0x%x -> trampoline 0x%x -> menu_render_frame 0x%x",
     call_site_va, trampoline_va, main.menu_render_frame))
+
+local create_menu_item_va = fw_symbols.resolve("CreateMenuItem") & ~1
+
+pdfw.write_bytes(create_menu_item_va, pdfw.assemble(create_menu_item_va, string.format(
+    "b.w 0x%x", main.lua_create_menu_item_hook)))
+
+pdfw.log(string.format(
+    "enhanced_menu: redirected CreateMenuItem entry at 0x%x -> lua_create_menu_item_hook 0x%x",
+    create_menu_item_va, main.lua_create_menu_item_hook))
+
+local remove_menu_item_va = fw_symbols.resolve("LuaRemoveMenuItem") & ~1
+pdfw.write_bytes(remove_menu_item_va, pdfw.assemble(remove_menu_item_va, string.format(
+    "b.w 0x%x", main.lua_remove_menu_item_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected LuaRemoveMenuItem entry at 0x%x -> lua_remove_menu_item_hook 0x%x",
+    remove_menu_item_va, main.lua_remove_menu_item_hook))
+
+local remove_all_menu_items_va = fw_symbols.resolve("LuaRemoveAllMenuItems") & ~1
+pdfw.write_bytes(remove_all_menu_items_va, pdfw.assemble(remove_all_menu_items_va, string.format(
+    "b.w 0x%x", main.lua_remove_all_menu_items_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected LuaRemoveAllMenuItems entry at 0x%x -> lua_remove_all_menu_items_hook 0x%x",
+    remove_all_menu_items_va, main.lua_remove_all_menu_items_hook))
+
+local get_menu_items_va = fw_symbols.resolve("Lua_getMenuItems") & ~1
+pdfw.write_bytes(get_menu_items_va, pdfw.assemble(get_menu_items_va, string.format(
+    "b.w 0x%x", main.lua_get_menu_items_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected Lua_getMenuItems entry at 0x%x -> lua_get_menu_items_hook 0x%x",
+    get_menu_items_va, main.lua_get_menu_items_hook))

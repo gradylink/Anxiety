@@ -75,6 +75,8 @@ static VolumeBarAnimState advance_volume_bar_anim(int32_t forceSnap) {
 }
 
 #define MAX_MENU_EXT_ITEMS 16
+#define MAX_LUA_REDIRECT_ITEMS 16
+#define MAX_BUNDLE_ID_LEN 128
 #define MENU_VISIBLE_ROWS 6
 
 typedef void (*MenuExtAdjustFn)(void);
@@ -104,13 +106,20 @@ typedef struct MenuExtItem {
   uint32_t visibility;        /// MenuExtVisibility
 } MenuExtItem;
 
-#define MAX_VIRTUAL_ROWS (16 + MAX_MENU_EXT_ITEMS)
+#define MAX_VIRTUAL_ROWS (16 + MAX_MENU_EXT_ITEMS + MAX_LUA_REDIRECT_ITEMS)
+
+typedef enum {
+  kVirtualRowNative = 0,
+  kVirtualRowExt = 1,
+  kVirtualRowLuaRedirect = 2,
+} VirtualRowKind;
 
 typedef struct VirtualRow {
-  int32_t isExt;
+  int32_t kind; /// VirtualRowKind
   union {
     int32_t nativeIndex;
     MenuExtItem *extItem;
+    LuaMenuItem *luaItem;
   };
 } VirtualRow;
 
@@ -127,6 +136,238 @@ static void menu_ext_checkbox_toggle(MenuExtItem *item) {
   if (item->valuePtr == (int32_t *)0) return;
   *item->valuePtr = (*item->valuePtr != 0) ? 0 : 1;
   if (item->onConfirm != (ConfirmHandlerFn)0) item->onConfirm();
+}
+
+static void copy_bounded(char *dst, char *src, int32_t maxLen) {
+  int32_t i;
+  for (i = 0; i < maxLen - 1 && src[i] != 0; i++) dst[i] = src[i];
+  dst[i] = 0;
+}
+
+static void lua_redirect_sync_game(char *runningBundleId) {
+  char *snapshot = FW_RAM_PTR(char *, luaRedirectLastBundleId, 128);
+  int32_t changed = (runningBundleId == (char *)0) ? (snapshot[0] != 0) : !label_equals(runningBundleId, snapshot);
+  if (changed) {
+    *FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4) = 0;
+    if (runningBundleId == (char *)0) {
+      snapshot[0] = 0;
+    } else {
+      copy_bounded(snapshot, runningBundleId, MAX_BUNDLE_ID_LEN);
+    }
+  }
+}
+
+static void lua_redirect_add(LuaMenuItem *item) {
+  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  if (*countPtr < MAX_LUA_REDIRECT_ITEMS) {
+    items[*countPtr] = item;
+    *countPtr = *countPtr + 1;
+  }
+}
+
+static void invoke_lua_redirect_item_callback(LuaMenuItem *item) {
+  void *L = *FW_PTR(void **, g_currentLuaState);
+  if (L == (void *)0) return;
+  if (item->luaCallbackRef == -2) return; // LUA_NOREF
+  FW_CALL(void, (void *, int32_t, int32_t), Lua_RawGetI, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX), item->luaCallbackRef);
+  int32_t nargs = 0;
+  if (item->type == kSystemMenuItemCheckbox) {
+    FW_CALL(void, (void *, int32_t), PostBoolResultEvent, L, item->value);
+    nargs = 1;
+  } else if (item->type == kSystemMenuItemList) {
+    if (item->list != (SystemMenuValueList *)0 && item->value >= 0 && (uint32_t)item->value < item->list->count) {
+      FW_CALL(void, (void *, char *), Lua_PushString, L, item->list->labels[item->value]);
+      nargs = 1;
+    }
+  }
+  FW_CALL(int32_t, (void *, int32_t, int32_t, int32_t), Lua_ProtectedCall, L, nargs, 0, 1);
+}
+
+static void lua_redirect_list_cycle(LuaMenuItem *item, int32_t delta) {
+  if (item->list == (SystemMenuValueList *)0 || item->list->count == 0) return;
+  int32_t count = (int32_t)item->list->count;
+  int32_t newIdx = (item->value + delta) % count;
+  if (newIdx < 0) newIdx += count;
+  item->value = newIdx;
+  invoke_lua_redirect_item_callback(item);
+}
+
+static void lua_redirect_checkbox_toggle(LuaMenuItem *item) {
+  item->value = (item->value != 0) ? 0 : 1;
+  invoke_lua_redirect_item_callback(item);
+}
+
+static LuaMenuItem *create_lua_menu_item_struct_ours(void *listStructOrNull, char *title) {
+  if (title == (char *)0) return (LuaMenuItem *)0;
+  LuaMenuItem *element = FW_CALL(LuaMenuItem *, (int32_t), Graphics_AllocHandle, 0x2c);
+  element->type = kSystemMenuItemPlain;
+  element->childListPtr = (void *)0;
+  element->dirty = 0;
+  element->title = (char *)0;
+  element->titleLower = (char *)0;
+  element->value = 0;
+  element->list = (SystemMenuValueList *)0;
+  element->luaCallbackRef = -2; // LUA_NOREF
+  element->callback = (void *)0;
+  element->userdata = (void *)0;
+  element->refCount = 0;
+  FW_CALL(void, (void *, char *), MenuItem_InitTitleStrings, element, title);
+  if (listStructOrNull != (void *)0) {
+    FW_CALL(void, (void *, void *), DynArray_PushBack, listStructOrNull, element);
+  }
+  element->refCount = element->refCount + 1;
+  return element;
+}
+
+int32_t lua_create_menu_item_hook(void *L, int32_t itemType) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+
+  LuaMenuItemList *listStruct = FW_CALL(LuaMenuItemList *, (void *, uint32_t), GetMenuListStruct, L, 1);
+  if (listStruct == (LuaMenuItemList *)0) {
+    FW_CALL(void, (void *), Lua_PushNil, L);
+    FW_CALL(void, (void *, char *), Lua_PushString, L, FW_PTR(char *, g_menuCapOrNotReadyError));
+    return 2;
+  }
+
+  uint32_t itemCap = (listStruct->capFlag == 0) ? 3 : 6;
+  int32_t overCap = listStruct->count >= itemCap;
+  void *pushTarget = overCap ? (void *)0 : (void *)listStruct;
+
+  char *title = FW_CALL(char *, (void *, int32_t, void *), Lua_CheckString, L, 2, (void *)0);
+  LuaMenuItem *item;
+
+  if (itemType == kSystemMenuItemCheckbox) {
+    item = create_lua_menu_item_struct_ours(pushTarget, title);
+    item->type = kSystemMenuItemCheckbox;
+    int32_t argType = FW_CALL(int32_t, (void *, int32_t), GetStateValue, L, 3);
+    if (argType == 1 || argType == 3) {
+      FW_CALL(void, (void *, int32_t), SetItemValueFromArg, item, 3);
+    }
+  } else if (itemType == kSystemMenuItemList) {
+    int32_t argType = FW_CALL(int32_t, (void *, int32_t), GetStateValue, L, 3);
+    if (argType != 5) {
+      FW_CALL(void, (void *), Lua_PushNil, L);
+      FW_CALL(void, (void *, char *), Lua_PushString, L, FW_PTR(char *, g_menuOptionsNotTableError));
+      return 2;
+    }
+    item = create_lua_menu_item_struct_ours(pushTarget, title);
+    item->type = kSystemMenuItemList;
+
+    void *optsArr = FW_CALL(void *, (void *, int32_t), ReallocOrAlloc, (void *)0, 0xc);
+    item->list = (SystemMenuValueList *)optsArr;
+    FW_CALL(void, (void *, int32_t), DynArray_Init, optsArr, 4);
+
+    int32_t tableLen = FW_CALL(int32_t, (void *, int32_t), Lua_RawLen, L, 3);
+    if (tableLen < 2) {
+      FW_CALL(void, (void *, char *), Lua_ThrowError, L, FW_PTR(char *, g_menuOptionsNeedsTwoEntriesError));
+    }
+    int32_t i;
+    for (i = 1; i <= tableLen; i++) {
+      FW_CALL(void, (void *, int32_t, int32_t), Lua_RawGetI, L, 3, i);
+      char *label = FW_CALL(char *, (void *, int32_t, void *), Lua_CheckString, L, -1, (void *)0);
+      void *labelHandle = FW_CALL(void *, (char *), AllocStringHandle, label);
+      FW_CALL(void, (void *, void *), DynArray_PushBack, item->list, labelHandle);
+      FW_CALL(void, (void *, int32_t), Lua_SetTop, L, -2);
+    }
+
+    argType = FW_CALL(int32_t, (void *, int32_t), GetStateValue, L, 4);
+    if (argType == 4 || argType == 3) {
+      FW_CALL(void, (void *, int32_t), SetItemValueFromArg, item, 4);
+    }
+  } else {
+    item = create_lua_menu_item_struct_ours(pushTarget, title);
+    item->type = kSystemMenuItemPlain;
+  }
+
+  if (item == (LuaMenuItem *)0) {
+    FW_CALL(void, (void *), Lua_PushNil, L);
+    FW_CALL(void, (void *, char *), Lua_PushString, L, FW_PTR(char *, g_menuCapOrNotReadyError));
+    return 2;
+  }
+
+  if (overCap) {
+    lua_redirect_add(item);
+  }
+
+  int32_t ref = FW_CALL(int32_t, (void *, int32_t), RefLuaArgHelper, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX));
+  item->luaCallbackRef = ref;
+  FW_CALL(void, (void *), FinalizeMenuItemMaybe, item);
+  FW_CALL(void, (void *, void *, uint32_t), PushNativeObjectAsUserdata, L, item, (uint32_t)FW_ADDR(g_menuItemUserdataTypeTag));
+  FW_CALL(void, (void *), Lua_PushNil, L);
+  return 2;
+}
+
+static int32_t lua_redirect_remove(LuaMenuItem *item) {
+  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  uint32_t i;
+  for (i = 0; i < *countPtr; i++) {
+    if (items[i] == item) {
+      uint32_t j;
+      for (j = i; j + 1 < *countPtr; j++) items[j] = items[j + 1];
+      *countPtr = *countPtr - 1;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int32_t lua_remove_menu_item_hook(void *L) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+
+  void *list = FW_CALL(void *, (void *, uint32_t), GetMenuListStruct, L, 1);
+  LuaMenuItem *item = FW_CALL(LuaMenuItem *, (void *, uint32_t), GetItemFromArg, L, 2);
+
+  if (lua_redirect_remove(item)) {
+    FW_CALL(void, (LuaMenuItem *), MenuItem_ReleaseRef, item);
+  } else {
+    FW_CALL(void, (void *, LuaMenuItem *), MenuItem_RemoveFromListAndRelease, list, item);
+  }
+  return 0;
+}
+
+int32_t lua_remove_all_menu_items_hook(void *L) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+
+  void *list = FW_CALL(void *, (void *, uint32_t), GetMenuListStruct, L, 1);
+  FW_CALL(void, (void *), MenuItem_ClearNativeList, list);
+
+  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  uint32_t i;
+  for (i = 0; i < *countPtr; i++) {
+    FW_CALL(void, (LuaMenuItem *), MenuItem_ReleaseRef, items[i]);
+  }
+  *countPtr = 0;
+  return 0;
+}
+
+int32_t lua_get_menu_items_hook(void *L) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+
+  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void *, uint32_t), GetMenuListStruct, L, 1);
+  uint32_t *redirectCountPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  LuaMenuItem **redirectItems = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  uint32_t nativeCount = list->count;
+  uint32_t redirectCount = *redirectCountPtr;
+
+  FW_CALL(void, (void *, uint32_t), BuildTableIterCtx, L, nativeCount + redirectCount);
+
+  uint32_t i;
+  for (i = 0; i < nativeCount; i++) {
+    LuaMenuItem *item = list->items[i];
+    FW_CALL(void, (LuaMenuItem *), FinalizeMenuItemMaybe, item);
+    FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PushNativeObjectAsUserdata, L, item, (uint32_t)FW_ADDR(g_menuItemUserdataTypeTag));
+    FW_CALL(void, (void *, int32_t, uint32_t), TableInsertAtIndex, L, -2, i + 1);
+  }
+  for (i = 0; i < redirectCount; i++) {
+    LuaMenuItem *item = redirectItems[i];
+    FW_CALL(void, (LuaMenuItem *), FinalizeMenuItemMaybe, item);
+    FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PushNativeObjectAsUserdata, L, item, (uint32_t)FW_ADDR(g_menuItemUserdataTypeTag));
+    FW_CALL(void, (void *, int32_t, uint32_t), TableInsertAtIndex, L, -2, nativeCount + i + 1);
+  }
+  return 1;
 }
 
 void menu_render_frame(void) {
@@ -169,13 +410,33 @@ void menu_render_frame(void) {
 
   char *runningBundleId = FW_CALL(char *, (void), GetRunningGameBundleId);
   int32_t isLauncher = (runningBundleId != (char *)0) && label_equals(runningBundleId, "com.panic.launcher");
+  lua_redirect_sync_game(runningBundleId);
+
+  uint32_t luaRedirectCount = *FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  if (luaRedirectCount > MAX_LUA_REDIRECT_ITEMS) luaRedirectCount = MAX_LUA_REDIRECT_ITEMS;
+  LuaMenuItem **luaRedirectItems = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+
+  uint8_t gameItemCount = realItemCount + (uint8_t)luaRedirectCount;
 
   VirtualRow virtualRows[MAX_VIRTUAL_ROWS];
   int32_t virtualCount = 0;
   {
     int32_t k;
-    for (k = 0; k < (int32_t)stockRowCount && virtualCount < MAX_VIRTUAL_ROWS; k++) {
-      virtualRows[virtualCount].isExt = 0;
+    for (k = 0; k < (int32_t)realItemCount && virtualCount < MAX_VIRTUAL_ROWS; k++) {
+      virtualRows[virtualCount].kind = kVirtualRowNative;
+      virtualRows[virtualCount].nativeIndex = k;
+      virtualCount++;
+    }
+
+    uint32_t lr;
+    for (lr = 0; lr < luaRedirectCount && virtualCount < MAX_VIRTUAL_ROWS; lr++) {
+      virtualRows[virtualCount].kind = kVirtualRowLuaRedirect;
+      virtualRows[virtualCount].luaItem = luaRedirectItems[lr];
+      virtualCount++;
+    }
+
+    for (; k < (int32_t)stockRowCount && virtualCount < MAX_VIRTUAL_ROWS; k++) {
+      virtualRows[virtualCount].kind = kVirtualRowNative;
       virtualRows[virtualCount].nativeIndex = k;
       virtualCount++;
     }
@@ -191,7 +452,14 @@ void menu_render_frame(void) {
       if (item->anchorLabel != (char *)0) {
         int32_t v;
         for (v = (int32_t)realItemCount; v < virtualCount; v++) {
-          char *rowLabel = virtualRows[v].isExt ? virtualRows[v].extItem->label : labelPtrs[virtualRows[v].nativeIndex];
+          char *rowLabel;
+          if (virtualRows[v].kind == kVirtualRowExt) {
+            rowLabel = virtualRows[v].extItem->label;
+          } else if (virtualRows[v].kind == kVirtualRowLuaRedirect) {
+            rowLabel = virtualRows[v].luaItem->title;
+          } else {
+            rowLabel = labelPtrs[virtualRows[v].nativeIndex];
+          }
           if (rowLabel != (char *)0 && anchor_label_matches(rowLabel, item->anchorLabel)) {
             insertAt = (item->anchorBefore != 0) ? v : v + 1;
             break;
@@ -201,7 +469,7 @@ void menu_render_frame(void) {
 
       int32_t v;
       for (v = virtualCount; v > insertAt; v--) virtualRows[v] = virtualRows[v - 1];
-      virtualRows[insertAt].isExt = 1;
+      virtualRows[insertAt].kind = kVirtualRowExt;
       virtualRows[insertAt].extItem = item;
       virtualCount++;
     }
@@ -215,8 +483,13 @@ void menu_render_frame(void) {
     uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
 
     if (transitionPhase == 1) {
-      *highlightedIndexPtr = realItemCount;
-      *FW_RAM_PTR(uint8_t *, menuScrollOffset, 1) = 0;
+      *highlightedIndexPtr = gameItemCount;
+
+      uint8_t initialScroll = 0;
+      if (!isLauncher && gameItemCount > 3) {
+        initialScroll = (uint8_t)(gameItemCount - 3);
+      }
+      *FW_RAM_PTR(uint8_t *, menuScrollOffset, 1) = initialScroll;
     } else if (transitionPhase == 0) {
       int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
       if (upPressed != 0) {
@@ -233,7 +506,7 @@ void menu_render_frame(void) {
       uint8_t *leftPendingFlag = FW_RAM_PTR(uint8_t *, leftAdjustPendingFlag, 1);
       uint8_t *rightPendingFlag = FW_RAM_PTR(uint8_t *, rightAdjustPendingFlag, 1);
 
-      int32_t isVolumeRow = !virtualRows[highlightedIndex].isExt && virtualRows[highlightedIndex].nativeIndex == (int32_t)realItemCount;
+      int32_t isVolumeRow = virtualRows[highlightedIndex].kind == kVirtualRowNative && virtualRows[highlightedIndex].nativeIndex == (int32_t)realItemCount;
 
       if (isVolumeRow) {
         const int32_t holdFramesToJump = 20;
@@ -281,7 +554,7 @@ void menu_render_frame(void) {
             FW_CALL(void, (int32_t), MenuItem_AdjustValue, 1);
           }
         }
-      } else if (virtualRows[highlightedIndex].isExt) {
+      } else if (virtualRows[highlightedIndex].kind == kVirtualRowExt) {
         MenuExtItem *adjustedItem = virtualRows[highlightedIndex].extItem;
 
         int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
@@ -314,6 +587,39 @@ void menu_render_frame(void) {
             }
           }
         }
+      } else if (virtualRows[highlightedIndex].kind == kVirtualRowLuaRedirect) {
+        LuaMenuItem *adjustedItem = virtualRows[highlightedIndex].luaItem;
+
+        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
+        if (leftPressed != 0) {
+          *leftPendingFlag = 1;
+        } else {
+          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonRight);
+          if (rightPressed != 0) {
+            *rightPendingFlag = 1;
+          }
+        }
+
+        if (*leftPendingFlag != 0) {
+          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+          if (leftHeld == 0) {
+            *leftPendingFlag = 0;
+            if (adjustedItem->type == kSystemMenuItemList) {
+              lua_redirect_list_cycle(adjustedItem, -1);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 1, 0, 0, 0);
+            }
+          }
+        }
+        if (*rightPendingFlag != 0) {
+          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+          if (rightHeld == 0) {
+            *rightPendingFlag = 0;
+            if (adjustedItem->type == kSystemMenuItemList) {
+              lua_redirect_list_cycle(adjustedItem, 1);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 0, 0, 0, 0);
+            }
+          }
+        }
       }
 
       int32_t aPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonA);
@@ -327,7 +633,7 @@ void menu_render_frame(void) {
         *navGate = (aHeld != 0) ? 1 : 0;
         if (aHeld == 0) {
           *confirmPendingFlag = 0;
-          if (virtualRows[highlightedIndex].isExt) {
+          if (virtualRows[highlightedIndex].kind == kVirtualRowExt) {
             MenuExtItem *confirmedItem = virtualRows[highlightedIndex].extItem;
             if (confirmedItem->type == (uint32_t)kMenuExtItemList) {
               menu_ext_list_cycle(confirmedItem, 1);
@@ -342,6 +648,17 @@ void menu_render_frame(void) {
                 FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
               }
             }
+          } else if (virtualRows[highlightedIndex].kind == kVirtualRowLuaRedirect) {
+            LuaMenuItem *confirmedItem = virtualRows[highlightedIndex].luaItem;
+            if (confirmedItem->type == kSystemMenuItemList) {
+              lua_redirect_list_cycle(confirmedItem, 1);
+            } else if (confirmedItem->type == kSystemMenuItemCheckbox) {
+              lua_redirect_checkbox_toggle(confirmedItem);
+            } else {
+              invoke_lua_redirect_item_callback(confirmedItem);
+              *closeFlag = 1;
+            }
+            FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
           } else {
             uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
             uint32_t handlerAddr = dispatchTable[virtualRows[highlightedIndex].nativeIndex];
@@ -541,24 +858,86 @@ void menu_render_frame(void) {
 
         fillRect(fakeCtx, itemX - itemPadding, itemY, itemWidth, 31, kColorWhite);
 
-        MenuExtItem *extItem = virtualRows[i].isExt ? virtualRows[i].extItem : (MenuExtItem *)0;
+        MenuExtItem *extItem = (virtualRows[i].kind == kVirtualRowExt) ? virtualRows[i].extItem : (MenuExtItem *)0;
+        LuaMenuItem *luaItem = (virtualRows[i].kind == kVirtualRowLuaRedirect) ? virtualRows[i].luaItem : (LuaMenuItem *)0;
         char *label;
         if (extItem != (MenuExtItem *)0) {
           label = extItem->label;
+        } else if (luaItem != (LuaMenuItem *)0) {
+          label = luaItem->title;
         } else if (i < (int32_t)realItemCount) {
           label = labelPtrs[i];
         } else {
           label = labelPtrs[virtualRows[i].nativeIndex];
         }
-        int32_t hasValueColumn = (extItem != (MenuExtItem *)0)
-                                   ? (extItem->type == (uint32_t)kMenuExtItemCheckbox || extItem->type == (uint32_t)kMenuExtItemList)
-                                   : (i < (int32_t)realItemCount && (itemsArray[i]->type == kSystemMenuItemCheckbox || itemsArray[i]->type == kSystemMenuItemList));
+        int32_t hasValueColumn;
+        int32_t isListValueType;
+        if (extItem != (MenuExtItem *)0) {
+          hasValueColumn = (extItem->type == (uint32_t)kMenuExtItemCheckbox || extItem->type == (uint32_t)kMenuExtItemList);
+          isListValueType = (extItem->type == (uint32_t)kMenuExtItemList);
+        } else if (luaItem != (LuaMenuItem *)0) {
+          hasValueColumn = (luaItem->type == kSystemMenuItemCheckbox || luaItem->type == kSystemMenuItemList);
+          isListValueType = (luaItem->type == kSystemMenuItemList);
+        } else {
+          hasValueColumn = (i < (int32_t)realItemCount && (itemsArray[i]->type == kSystemMenuItemCheckbox || itemsArray[i]->type == kSystemMenuItemList));
+          isListValueType = (i < (int32_t)realItemCount && itemsArray[i]->type == kSystemMenuItemList);
+        }
+
+        char *currentValueLabel = (char *)0;
+        if (isListValueType) {
+          if (extItem != (MenuExtItem *)0) {
+            int32_t listIndex = *extItem->valuePtr;
+            if (listIndex < 0 || (uint32_t)listIndex >= extItem->listCount) {
+              listIndex = 0;
+              *extItem->valuePtr = 0;
+            }
+            currentValueLabel = extItem->listLabels[listIndex];
+          } else if (luaItem != (LuaMenuItem *)0) {
+            int32_t listIndex = luaItem->value;
+            SystemMenuValueList *list = luaItem->list;
+            if (listIndex >= 0 && list != (SystemMenuValueList *)0 && (uint32_t)listIndex < list->count) {
+              currentValueLabel = list->labels[listIndex];
+            }
+          } else {
+            SystemMenuItem *item = itemsArray[i];
+            int32_t listIndex = item->value;
+            SystemMenuValueList *list = item->list;
+            if (listIndex >= 0 && list != (SystemMenuValueList *)0 && (uint32_t)listIndex < list->count) {
+              currentValueLabel = list->labels[listIndex];
+            }
+          }
+        }
+        int32_t currentValueLen = 0;
+        int32_t currentValueWidth = 0;
+        if (currentValueLabel != (char *)0) {
+          currentValueLen = strLen(currentValueLabel);
+          currentValueWidth = FW_CALL(
+            int32_t,
+            (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
+            Graphics_GetTextWidth,
+            listValueFont,
+            currentValueLabel,
+            currentValueLen,
+            kUTF8Encoding,
+            0,
+            0,
+            (void *)0
+          );
+        }
 
         int32_t labelWidth = 0;
         if (label != (char *)0) {
           void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
           int32_t labelLen = strLen(label);
-          int32_t labelMaxWidth = hasValueColumn ? 150 : 174;
+          int32_t labelMaxWidth;
+          if (!hasValueColumn) {
+            labelMaxWidth = 174;
+          } else if (isListValueType) {
+            labelMaxWidth = 174 - currentValueWidth - 4;
+            if (labelMaxWidth < 0) labelMaxWidth = 0;
+          } else {
+            labelMaxWidth = 150;
+          }
           int32_t fullWidth =
             FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, font, label, labelLen, kUTF8Encoding, 0, 0, (void *)0);
           int32_t drawLen = labelLen;
@@ -595,30 +974,11 @@ void menu_render_frame(void) {
               0
             );
           } else if (item->type == kSystemMenuItemList) {
-            int32_t listIndex = item->value;
-            SystemMenuValueList *list = item->list;
-            if (listIndex >= 0 && list != (SystemMenuValueList *)0 && (uint32_t)listIndex < list->count) {
-              char *valueLabel = list->labels[listIndex];
-              if (valueLabel != (char *)0) {
-                void *valueFont = listValueFont;
-                int32_t valueLen = strLen(valueLabel);
-                int32_t valueWidth = FW_CALL(
-                  int32_t,
-                  (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
-                  Graphics_GetTextWidth,
-                  valueFont,
-                  valueLabel,
-                  valueLen,
-                  kUTF8Encoding,
-                  0,
-                  0,
-                  (void *)0
-                );
-                int32_t valueX = itemX + 0xae - valueWidth;
-                setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
-                drawText(fakeCtx, valueFont, valueLabel, valueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
-                setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
-              }
+            if (currentValueLabel != (char *)0) {
+              int32_t valueX = itemX + 0xae - currentValueWidth;
+              setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
+              drawText(fakeCtx, listValueFont, currentValueLabel, currentValueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
+              setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
             }
           }
         } else if (extItem != (MenuExtItem *)0) {
@@ -637,33 +997,34 @@ void menu_render_frame(void) {
               0
             );
           } else if (extItem->type == (uint32_t)kMenuExtItemList) {
-            int32_t listIndex = *extItem->valuePtr;
-            if (listIndex < 0 || (uint32_t)listIndex >= extItem->listCount) {
-              listIndex = 0;
-              *extItem->valuePtr = 0;
+            if (currentValueLabel != (char *)0) {
+              int32_t valueX = itemX + 0xae - currentValueWidth;
+              setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
+              drawText(fakeCtx, listValueFont, currentValueLabel, currentValueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
+              setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
             }
-            {
-              char *valueLabel = extItem->listLabels[listIndex];
-              if (valueLabel != (char *)0) {
-                void *valueFont = listValueFont;
-                int32_t valueLen = strLen(valueLabel);
-                int32_t valueWidth = FW_CALL(
-                  int32_t,
-                  (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
-                  Graphics_GetTextWidth,
-                  valueFont,
-                  valueLabel,
-                  valueLen,
-                  kUTF8Encoding,
-                  0,
-                  0,
-                  (void *)0
-                );
-                int32_t valueX = itemX + 0xae - valueWidth;
-                setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
-                drawText(fakeCtx, valueFont, valueLabel, valueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
-                setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
-              }
+          }
+        } else if (luaItem != (LuaMenuItem *)0) {
+          if (luaItem->type == kSystemMenuItemCheckbox) {
+            void *icon = (luaItem->value > 0) ? checkedIcon : uncheckedIcon;
+            FW_CALL(
+              void,
+              (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
+              Graphics_DrawBitmap_WithOffsetAndContext,
+              fakeCtx,
+              (uint32_t)icon,
+              itemX + 154,
+              itemY + 3,
+              0,
+              0,
+              0
+            );
+          } else if (luaItem->type == kSystemMenuItemList) {
+            if (currentValueLabel != (char *)0) {
+              int32_t valueX = itemX + 0xae - currentValueWidth;
+              setClipRect(fakeCtx, itemX + labelWidth + 4, itemX + 0xae, 0, bmHeight);
+              drawText(fakeCtx, listValueFont, currentValueLabel, currentValueLen, kUTF8Encoding, valueX, itemY + 7, 0, 0, 0, kWrapClip);
+              setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
             }
           }
         } else if (label != (char *)0 && label_equals(label, "volume")) {
@@ -734,7 +1095,7 @@ void menu_render_frame(void) {
         }
 
         int32_t rowAdvance = 31;
-        if (realItemCount != 0 && i == (int32_t)realItemCount - 1) {
+        if (gameItemCount != 0 && i == (int32_t)gameItemCount - 1) {
           fillRect(fakeCtx, itemX - 2, itemY + 33, 178, 2, kColorBlack);
           rowAdvance = 39;
         }

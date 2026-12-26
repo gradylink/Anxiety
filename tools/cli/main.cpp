@@ -174,6 +174,18 @@ void checkNoInitializedDataSection(const std::map<std::string, SectionInfo> &sec
   }
 }
 
+std::string insertLtorgBeforeFunctions(const std::string &asmText) {
+  static const std::regex thumbFuncDirective(R"(^\s*\.thumb_func\s*$)");
+  std::ostringstream out;
+  std::istringstream lines(asmText);
+  std::string line;
+  while (std::getline(lines, line)) {
+    if (std::regex_match(line, thumbFuncDirective)) out << ".ltorg\n";
+    out << line << "\n";
+  }
+  return out.str();
+}
+
 struct Relocation {
   std::string section;
   std::uint64_t sectionOffset;
@@ -343,9 +355,10 @@ CompiledModule compileCModule(
   std::vector<std::string> objFiles;
   for (std::size_t i = 0; i < sources.size(); ++i) {
     fs::path objPath = buildDir / std::format("mod{}.o", i);
+    fs::path asmPath = buildDir / std::format("mod{}.s", i);
     std::vector<std::string> gccArgs = {
       prefix + "gcc",
-      "-c",
+      "-S",
       "-ffreestanding",
       "-fno-pic",
       "-fno-common",
@@ -358,7 +371,7 @@ CompiledModule compileCModule(
       "-Wextra",
       "-Werror",
       "-o",
-      objPath.string(),
+      asmPath.string(),
       sources[i],
     };
     for (const auto &d : defines) gccArgs.push_back("-D" + d);
@@ -367,6 +380,28 @@ CompiledModule compileCModule(
     SubprocessResult res = runSubprocess(gccArgs);
     if (res.exitCode != 0) {
       fail(std::format("compiling '{}' failed (is '{}gcc' installed and on PATH? e.g. 'brew install gcc-arm-embedded'):\n{}", sources[i], prefix, res.output));
+    }
+
+    std::string asmText = insertLtorgBeforeFunctions(readFileText(asmPath.string()));
+    {
+      std::ofstream asmOut(asmPath, std::ios::binary);
+      asmOut << asmText;
+    }
+
+    std::vector<std::string> asArgs = {
+      prefix + "gcc",
+      "-c",
+      "-mthumb",
+      "-march=armv7e-m",
+      "-mfloat-abi=hard",
+      "-mfpu=fpv5-sp-d16",
+      "-o",
+      objPath.string(),
+      asmPath.string(),
+    };
+    SubprocessResult asRes = runSubprocess(asArgs);
+    if (asRes.exitCode != 0) {
+      fail(std::format("assembling '{}' failed:\n{}", sources[i], asRes.output));
     }
     objFiles.push_back(objPath.string());
   }

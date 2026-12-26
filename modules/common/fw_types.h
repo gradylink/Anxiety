@@ -44,6 +44,7 @@ typedef enum {
 typedef enum { kAlignTextLeft, kAlignTextCenter, kAlignTextRight } PDTextAlignment;
 
 typedef enum {
+  kSystemMenuItemPlain = 0,
   kSystemMenuItemCheckbox = 1,
   kSystemMenuItemList = 2,
 } SystemMenuItemType;
@@ -59,6 +60,27 @@ typedef struct SystemMenuItem {
   int32_t value;
   SystemMenuValueList *list;
 } SystemMenuItem;
+
+typedef struct LuaMenuItem {
+  uint8_t type; /// SystemMenuItemType
+  char *title;
+  char *titleLower;
+  int32_t value;
+  SystemMenuValueList *list;
+  uint8_t dirty;
+  void *childListPtr;
+  int32_t luaCallbackRef;
+  void *callback;
+  void *userdata;
+  uint32_t refCount;
+} LuaMenuItem;
+
+typedef struct LuaMenuItemList {
+  LuaMenuItem **items;
+  uint32_t count;
+  uint32_t capacity;
+  uint32_t capFlag;
+} LuaMenuItemList;
 
 typedef void (*FillRectFn)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h, LCDSolidColor color);
 typedef void (*SetClipRectFn)(void *ctx, int32_t x0, int32_t x1, int32_t y0, int32_t y1);
