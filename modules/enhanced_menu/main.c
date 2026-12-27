@@ -370,6 +370,57 @@ int32_t lua_get_menu_items_hook(void *L) {
   return 1;
 }
 
+static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customBgHandle) {
+  uint32_t pattern[4]; // LCDPattern-shaped scratch buffer (16 bytes)
+  uint32_t rect1Handle = *FW_PTR(uint32_t *, g_transitionRectHandle1);
+  uint32_t rect2Handle = *FW_PTR(uint32_t *, g_transitionRectHandle2);
+  float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
+  uint8_t slidePhase = *FW_PTR(uint8_t *, g_menuSlidePosition);
+  float patternPhase = 1.0f - 2.0f * liveDimIntensity;
+
+  FW_CALL(void, (uint32_t *, uint32_t, uint32_t), Graphics_FillBitmapPattern, pattern, rect1Handle, 1);
+  FW_CALL(void, (uint32_t *, uint32_t, uint32_t), Graphics_FillBitmapPattern, pattern, rect2Handle, 0);
+
+  void *patternBitmap = FW_CALL(void *, (uint32_t, int32_t, int32_t, int32_t, float), Graphics_GetPatternBitmap, rect2Handle, 7, 0, 0, patternPhase);
+  if (patternBitmap != (void *)0) {
+    int32_t tile;
+    FW_CALL(void, (void *, uint32_t, uint32_t, int32_t *), Graphics_ExtractBitmapTile, patternBitmap, slidePhase & 7, 0, &tile);
+    FW_CALL(
+      void,
+      (uint32_t *, uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t *, int32_t, int32_t, int32_t, int32_t),
+      Graphics_FillRectClipped,
+      pattern,
+      rect1Handle,
+      0,
+      0,
+      0,
+      400,
+      240,
+      &tile,
+      0,
+      400,
+      0,
+      240
+    );
+    FW_CALL(void, (void *), Graphics_FreeBitmap, patternBitmap);
+  }
+
+  *(uint32_t *)((uint8_t *)ctx + 0x44) = rect1Handle;
+  FW_CALL(
+    void,
+    (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
+    Graphics_DrawBitmap_WithOffsetAndContext,
+    ctx,
+    customBgHandle,
+    -(int32_t)slidePhase,
+    0,
+    0,
+    0,
+    0
+  );
+  *(uint32_t *)((uint8_t *)ctx + 0x44) = 0;
+}
+
 void menu_render_frame(void) {
   uint8_t screenshotFlashActive = *FW_PTR(uint8_t *, g_screenshotFlashActive);
   if (screenshotFlashActive != 0) {
@@ -732,14 +783,35 @@ void menu_render_frame(void) {
   FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, bgBitmapHandle, 0, 0, 0, 0, 0);
 
   const int32_t borderWidth = 2;
+  uint32_t customMenuBgHandle = *FW_PTR(uint32_t *, g_menuSecondaryBgBitmap);
   if (transitionPhase == 0) {
-    dimOverlay(ctx, 200, 0.5f);
+    if (customMenuBgHandle == 0) {
+      dimOverlay(ctx, 200, 0.5f);
+    } else {
+      uint8_t customBgSlidePos = *FW_PTR(uint8_t *, g_menuSecondaryBgSlidePos);
+      FW_CALL(
+        void,
+        (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
+        Graphics_DrawBitmap_WithOffsetAndContext,
+        ctx,
+        customMenuBgHandle,
+        -(int32_t)customBgSlidePos,
+        0,
+        0,
+        0,
+        0
+      );
+    }
 
     fillRect(ctx, 200, 0, 200, 240, kColorWhite);
     fillRect(ctx, 200, 0, borderWidth, 240, kColorBlack);
   } else {
-    float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
-    dimOverlay(ctx, 400, liveDimIntensity);
+    if (customMenuBgHandle == 0) {
+      float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
+      dimOverlay(ctx, 400, liveDimIntensity);
+    } else {
+      draw_custom_menu_image_during_transition(ctx, customMenuBgHandle);
+    }
 
     // No const array support yet
     int32_t quad[8];

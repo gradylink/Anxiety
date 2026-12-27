@@ -79,6 +79,40 @@ local function runItemApiChecks()
     record("redirect list 1 setCallback installed")
 end
 
+local customMenuImageOn = false
+local customMenuImage = nil
+
+local function buildCustomMenuImage()
+    local img = gfx.image.new(400, 240)
+    gfx.lockFocus(img)
+    gfx.setColor(gfx.kColorBlack)
+    gfx.fillRect(0, 0, 400, 240)
+    gfx.setColor(gfx.kColorWhite)
+    for x = 0, 400, 20 do
+        gfx.drawLine(x, 0, x, 240)
+    end
+    for y = 0, 240, 20 do
+        gfx.drawLine(0, y, 400, y)
+    end
+    gfx.drawTextAligned("custom menu image", 200, 110, kTextAlignment.center)
+    gfx.unlockFocus()
+    return img
+end
+
+local function toggleCustomMenuImage()
+    customMenuImageOn = not customMenuImageOn
+    if customMenuImageOn then
+        if customMenuImage == nil then
+            customMenuImage = buildCustomMenuImage()
+        end
+        playdate.setMenuImage(customMenuImage, 0)
+        record("setMenuImage: custom image on")
+    else
+        playdate.setMenuImage(nil)
+        record("setMenuImage: cleared")
+    end
+end
+
 function playdate.update()
     if playdate.buttonJustPressed(playdate.kButtonUp) then
         removeLastDynamicItem()
@@ -89,12 +123,16 @@ function playdate.update()
     if playdate.buttonJustPressed(playdate.kButtonB) then
         runItemApiChecks()
     end
+    if playdate.buttonJustPressed(playdate.kButtonA) then
+        toggleCustomMenuImage()
+    end
 
     gfx.clear()
     gfx.drawText("menu redirect test", 10, 10)
     gfx.drawText("open the system menu and try all 8 items", 10, 30)
     gfx.drawText("up/down: remove/add dynamic item  B: item api checks", 10, 44)
-    local y = 62
+    gfx.drawText("A: toggle custom menu image", 10, 58)
+    local y = 76
     for i = #log, 1, -1 do
         gfx.drawText(log[i], 10, y)
         y += 16

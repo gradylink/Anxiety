@@ -1168,6 +1168,61 @@ end
 register_group(find_lua_get_menu_items_symbols,
     { "Lua_getMenuItems", "BuildTableIterCtx", "TableInsertAtIndex" }, {})
 
+local function find_menu_secondary_bg_symbols()
+    local matches = pdfw.find_instructions({
+        "ldrb r3, [r3]",
+        "cmp r3, #0x0",
+        "bne.w ?",
+        "ldr r1, [r2]",
+        "cmp r1, #0x0",
+        "beq.w ?",
+        "ldr r2, [pc, #?]",
+    })
+    if #matches == 0 then
+        error(
+            "could not find the setMenuImage backdrop check in SystemMenu_RenderFrame -- this patch may not match your firmware build")
+    end
+    if #matches > 1 then
+        error(string.format("the setMenuImage backdrop check is ambiguous (%d matches)", #matches))
+    end
+    local steady_insns = pdfw.disasm(matches[1] - 4, 0x30)
+    local secondary_bg_bitmap_addr = literal_pool_value(steady_insns[2])
+    local transition_block_va = branch_target(steady_insns[5])
+    local secondary_bg_slide_pos_addr = literal_pool_value(steady_insns[9])
+    if not (secondary_bg_bitmap_addr and transition_block_va and secondary_bg_slide_pos_addr) then
+        error(
+            "the setMenuImage backdrop check's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    local t = pdfw.disasm(transition_block_va, 0x100)
+    local transition_rect_handle1_addr = literal_pool_value(t[5])
+    local fill_bitmap_pattern_va = branch_target(t[9])
+    local transition_rect_handle2_addr = literal_pool_value(t[22])
+    local get_pattern_bitmap_va = branch_target(t[34])
+    local extract_bitmap_tile_va = branch_target(t[42])
+    local fill_rect_clipped_va = branch_target(t[57])
+    if not (transition_rect_handle1_addr and fill_bitmap_pattern_va and transition_rect_handle2_addr
+            and get_pattern_bitmap_va and extract_bitmap_tile_va and fill_rect_clipped_va) then
+        error(
+            "the setMenuImage transition-blend block's internal layout didn't match the expected shape -- this patch may not match your firmware build")
+    end
+
+    return {
+        g_menuSecondaryBgBitmap = secondary_bg_bitmap_addr,
+        g_menuSecondaryBgSlidePos = secondary_bg_slide_pos_addr,
+        g_transitionRectHandle1 = transition_rect_handle1_addr,
+        g_transitionRectHandle2 = transition_rect_handle2_addr,
+        Graphics_FillBitmapPattern = fill_bitmap_pattern_va,
+        Graphics_GetPatternBitmap = get_pattern_bitmap_va,
+        Graphics_ExtractBitmapTile = extract_bitmap_tile_va,
+        Graphics_FillRectClipped = fill_rect_clipped_va,
+    }
+end
+
+register_group(find_menu_secondary_bg_symbols,
+    { "Graphics_FillBitmapPattern", "Graphics_GetPatternBitmap", "Graphics_ExtractBitmapTile", "Graphics_FillRectClipped" },
+    { "g_menuSecondaryBgBitmap", "g_menuSecondaryBgSlidePos", "g_transitionRectHandle1", "g_transitionRectHandle2" })
+
 local function find_fire_dirty_callbacks_symbols()
     local matches = pdfw.find_instructions({
         "push.w {r4, r5, r6, r7, r8, sb, lr}",
