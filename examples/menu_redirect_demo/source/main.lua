@@ -113,13 +113,28 @@ local function toggleCustomMenuImage()
     end
 end
 
+local heldFrames = {}
+
+local function repeatFire(button, fn, initialDelay, repeatInterval)
+    initialDelay = initialDelay or 20
+    repeatInterval = repeatInterval or 4
+    if playdate.buttonJustPressed(button) then
+        heldFrames[button] = 0
+        fn()
+    elseif playdate.buttonIsPressed(button) then
+        local held = (heldFrames[button] or 0) + 1
+        heldFrames[button] = held
+        if held >= initialDelay and (held - initialDelay) % repeatInterval == 0 then
+            fn()
+        end
+    else
+        heldFrames[button] = 0
+    end
+end
+
 function playdate.update()
-    if playdate.buttonJustPressed(playdate.kButtonUp) then
-        removeLastDynamicItem()
-    end
-    if playdate.buttonJustPressed(playdate.kButtonDown) then
-        addDynamicItem()
-    end
+    repeatFire(playdate.kButtonUp, removeLastDynamicItem)
+    repeatFire(playdate.kButtonDown, addDynamicItem)
     if playdate.buttonJustPressed(playdate.kButtonB) then
         runItemApiChecks()
     end

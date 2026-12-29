@@ -11,9 +11,9 @@ static const char *fontpath = "/System/Fonts/Asheville-Sans-14-Bold.pft";
 static char *logLines[MAX_LOG_LINES];
 static int logCount = 0;
 
-#define MAX_DYNAMIC_ITEMS 16
-static PDMenuItem *dynamicItems[MAX_DYNAMIC_ITEMS];
+static PDMenuItem **dynamicItems = NULL;
 static int dynamicCount = 0;
+static int dynamicCapacity = 0;
 static int dynamicCounter = 0;
 
 static PDMenuItem *redirectCheck1Item;
@@ -23,6 +23,25 @@ static int customMenuImageOn = 0;
 static LCDBitmap *customMenuImage = NULL;
 
 static int update(void *userdata);
+
+#define REPEAT_INITIAL_DELAY 20
+#define REPEAT_INTERVAL 4
+
+static int repeat_fire(int justPressed, int isHeld, int *heldFrames) {
+  if (justPressed) {
+    *heldFrames = 0;
+    return 1;
+  }
+  if (isHeld) {
+    (*heldFrames)++;
+    if (*heldFrames >= REPEAT_INITIAL_DELAY && (*heldFrames - REPEAT_INITIAL_DELAY) % REPEAT_INTERVAL == 0) {
+      return 1;
+    }
+    return 0;
+  }
+  *heldFrames = 0;
+  return 0;
+}
 
 static void recordf(const char *fmt, ...) {
   char *msg = NULL;
@@ -79,16 +98,17 @@ static void onRedirectCheck2(void *ud) {
 static void onDynamicItem(void *ud) { recordf("%s fired", pd->system->getMenuItemTitle((PDMenuItem *)ud)); }
 
 static void addDynamicItem(void) {
-  if (dynamicCount >= MAX_DYNAMIC_ITEMS) {
-    recordf("dynamic item limit reached");
-    return;
-  }
   dynamicCounter++;
   char *title = NULL;
   pd->system->formatString(&title, "dynamic %d", dynamicCounter);
 
   PDMenuItem *item = pd->system->addMenuItem(title, onDynamicItem, NULL);
   pd->system->setMenuItemUserdata(item, item);
+
+  if (dynamicCount == dynamicCapacity) {
+    dynamicCapacity = dynamicCapacity ? dynamicCapacity * 2 : 4;
+    dynamicItems = pd->system->realloc(dynamicItems, dynamicCapacity * sizeof(PDMenuItem *));
+  }
   dynamicItems[dynamicCount++] = item;
   recordf("added %s", title);
   pd->system->realloc(title, 0);
@@ -195,11 +215,14 @@ int eventHandler(PlaydateAPI *playdate, PDSystemEvent event, uint32_t arg) {
 static int update(void *userdata) {
   (void)userdata;
 
-  PDButtons pushed;
-  pd->system->getButtonState(NULL, &pushed, NULL);
+  static int upHeldFrames = 0;
+  static int downHeldFrames = 0;
 
-  if (pushed & kButtonUp) removeLastDynamicItem();
-  if (pushed & kButtonDown) addDynamicItem();
+  PDButtons current, pushed;
+  pd->system->getButtonState(&current, &pushed, NULL);
+
+  if (repeat_fire(pushed & kButtonUp, current & kButtonUp, &upHeldFrames)) removeLastDynamicItem();
+  if (repeat_fire(pushed & kButtonDown, current & kButtonDown, &downHeldFrames)) addDynamicItem();
   if (pushed & kButtonB) runItemApiChecks();
   if (pushed & kButtonA) toggleCustomMenuImage();
 

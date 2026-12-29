@@ -75,7 +75,7 @@ static VolumeBarAnimState advance_volume_bar_anim(int32_t forceSnap) {
 }
 
 #define MAX_MENU_EXT_ITEMS 16
-#define MAX_LUA_REDIRECT_ITEMS 16
+#define MAX_LUA_REDIRECT_ITEMS 64
 #define MAX_BUNDLE_ID_LEN 128
 #define MENU_VISIBLE_ROWS 6
 
@@ -144,11 +144,23 @@ static void copy_bounded(char *dst, char *src, int32_t maxLen) {
   dst[i] = 0;
 }
 
+#define LUA_REDIRECT_ARRAY_INITIAL_CAPACITY 4
+
+static PtrArray *lua_redirect_array(void) {
+  PtrArray *arr = FW_RAM_PTR(PtrArray *, luaRedirectArray, 12);
+  if (arr->capacity == 0) {
+    FW_CALL(void, (void *, int32_t), pd_ptrArray_init, arr, LUA_REDIRECT_ARRAY_INITIAL_CAPACITY);
+  }
+  return arr;
+}
+
 static void lua_redirect_sync_game(char *runningBundleId) {
   char *snapshot = FW_RAM_PTR(char *, luaRedirectLastBundleId, 128);
   int32_t changed = (runningBundleId == (char *)0) ? (snapshot[0] != 0) : !label_equals(runningBundleId, snapshot);
   if (changed) {
-    *FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4) = 0;
+    PtrArray *arr = FW_RAM_PTR(PtrArray *, luaRedirectArray, 12);
+    FW_CALL(void, (void *, int32_t), pd_ptrArray_init, arr, LUA_REDIRECT_ARRAY_INITIAL_CAPACITY);
+    *FW_RAM_PTR(uint32_t *, luaRedirectPageOffset, 4) = 0;
     if (runningBundleId == (char *)0) {
       snapshot[0] = 0;
     } else {
@@ -157,14 +169,7 @@ static void lua_redirect_sync_game(char *runningBundleId) {
   }
 }
 
-static void lua_redirect_add(LuaMenuItem *item) {
-  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
-  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
-  if (*countPtr < MAX_LUA_REDIRECT_ITEMS) {
-    items[*countPtr] = item;
-    *countPtr = *countPtr + 1;
-  }
-}
+static void lua_redirect_add(LuaMenuItem *item) { FW_CALL(void, (void *, void *), pd_ptrArray_add, lua_redirect_array(), item); }
 
 typedef void (*CApiMenuItemCallbackFn)(void *userdata);
 
@@ -304,20 +309,7 @@ int32_t lua_create_menu_item_hook(void *L, int32_t itemType) {
   return 2;
 }
 
-static int32_t lua_redirect_remove(LuaMenuItem *item) {
-  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
-  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
-  uint32_t i;
-  for (i = 0; i < *countPtr; i++) {
-    if (items[i] == item) {
-      uint32_t j;
-      for (j = i; j + 1 < *countPtr; j++) items[j] = items[j + 1];
-      *countPtr = *countPtr - 1;
-      return 1;
-    }
-  }
-  return 0;
-}
+static int32_t lua_redirect_remove(LuaMenuItem *item) { return FW_CALL(void *, (void *, void *), pd_ptrArray_remove, lua_redirect_array(), item) != (void *)0; }
 
 int32_t lua_remove_menu_item_hook(void *L) {
   lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
@@ -339,13 +331,12 @@ int32_t lua_remove_all_menu_items_hook(void *L) {
   void *list = FW_CALL(void *, (void *, uint32_t), PCLua_menu_getPDMenuFromUserdata, L, 1);
   FW_CALL(void, (void *), pd_removeAllMenuItems, list);
 
-  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
-  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  PtrArray *redirectArr = lua_redirect_array();
   uint32_t i;
-  for (i = 0; i < *countPtr; i++) {
-    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, items[i]);
+  for (i = 0; i < redirectArr->count; i++) {
+    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, (LuaMenuItem *)redirectArr->items[i]);
   }
-  *countPtr = 0;
+  redirectArr->count = 0;
   return 0;
 }
 
@@ -353,10 +344,9 @@ int32_t lua_get_menu_items_hook(void *L) {
   lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
 
   LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void *, uint32_t), PCLua_menu_getPDMenuFromUserdata, L, 1);
-  uint32_t *redirectCountPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
-  LuaMenuItem **redirectItems = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  PtrArray *redirectArr = lua_redirect_array();
   uint32_t nativeCount = list->count;
-  uint32_t redirectCount = *redirectCountPtr;
+  uint32_t redirectCount = redirectArr->count;
 
   FW_CALL(void, (void *, uint32_t), lua_createtable, L, nativeCount + redirectCount);
 
@@ -368,7 +358,7 @@ int32_t lua_get_menu_items_hook(void *L) {
     FW_CALL(void, (void *, int32_t, uint32_t), lua_seti, L, -2, i + 1);
   }
   for (i = 0; i < redirectCount; i++) {
-    LuaMenuItem *item = redirectItems[i];
+    LuaMenuItem *item = (LuaMenuItem *)redirectArr->items[i];
     FW_CALL(void, (LuaMenuItem *), pd_retainMenuItem, item);
     FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PCLuaUtil_newObjectUserdata, L, item, (uint32_t)FW_ADDR(menuItemUserdataTypeTag));
     FW_CALL(void, (void *, int32_t, uint32_t), lua_seti, L, -2, nativeCount + i + 1);
@@ -450,13 +440,12 @@ void capi_remove_all_menu_items_hook(void) {
   LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void), pd_getSystemMenu);
   FW_CALL(void, (void *), pd_removeAllMenuItems, list);
 
-  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
-  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  PtrArray *redirectArr = lua_redirect_array();
   uint32_t i;
-  for (i = 0; i < *countPtr; i++) {
-    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, items[i]);
+  for (i = 0; i < redirectArr->count; i++) {
+    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, (LuaMenuItem *)redirectArr->items[i]);
   }
-  *countPtr = 0;
+  redirectArr->count = 0;
 }
 
 static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customBgHandle) {
@@ -497,6 +486,33 @@ static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customB
   *(uint32_t *)((uint8_t *)ctx + 0x44) = rect1Handle;
   FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, ctx, customBgHandle, -(int32_t)slidePhase, 0, 0, 0, 0);
   *(uint32_t *)((uint8_t *)ctx + 0x44) = 0;
+}
+
+static void redirect_page_cross_check(
+  int32_t upPressed,
+  int32_t downPressed,
+  uint8_t preNavIndex,
+  uint8_t postNavIndex,
+  int32_t firstRedirectIdx,
+  int32_t lastRedirectIdx,
+  uint8_t *highlightedIndexPtr,
+  uint32_t *redirectBackOffsetPtr,
+  uint32_t redirectBackOffset,
+  uint32_t maxRedirectBackOffset
+) {
+  if (downPressed != 0 && lastRedirectIdx >= 0 && (int32_t)preNavIndex <= lastRedirectIdx && (int32_t)postNavIndex > lastRedirectIdx && redirectBackOffset > 0) {
+    uint32_t overshoot = (uint32_t)((int32_t)postNavIndex - lastRedirectIdx);
+    if (overshoot > redirectBackOffset) overshoot = redirectBackOffset;
+    *redirectBackOffsetPtr = redirectBackOffset - overshoot;
+    *highlightedIndexPtr = (uint8_t)lastRedirectIdx;
+  } else if (upPressed != 0 && firstRedirectIdx >= 0 && (int32_t)preNavIndex >= firstRedirectIdx && (int32_t)postNavIndex < firstRedirectIdx &&
+             redirectBackOffset < maxRedirectBackOffset) {
+    uint32_t overshoot = (uint32_t)(firstRedirectIdx - (int32_t)postNavIndex);
+    uint32_t maxAdvance = maxRedirectBackOffset - redirectBackOffset;
+    if (overshoot > maxAdvance) overshoot = maxAdvance;
+    *redirectBackOffsetPtr = redirectBackOffset + overshoot;
+    *highlightedIndexPtr = (uint8_t)firstRedirectIdx;
+  }
 }
 
 void menu_render_frame(void) {
@@ -544,9 +560,17 @@ void menu_render_frame(void) {
   int32_t isLauncher = (runningBundleId != (char *)0) && label_equals(runningBundleId, "com.panic.launcher");
   lua_redirect_sync_game(runningBundleId);
 
-  uint32_t luaRedirectCount = *FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  PtrArray *luaRedirectArr = lua_redirect_array();
+  uint32_t luaRedirectTotal = luaRedirectArr->count;
+  uint32_t *redirectBackOffsetPtr = FW_RAM_PTR(uint32_t *, luaRedirectPageOffset, 4);
+  uint32_t maxRedirectBackOffset = (luaRedirectTotal > MAX_LUA_REDIRECT_ITEMS) ? (luaRedirectTotal - MAX_LUA_REDIRECT_ITEMS) : 0;
+  uint32_t redirectBackOffset = (transitionPhase == 1) ? 0 : *redirectBackOffsetPtr;
+  if (redirectBackOffset > maxRedirectBackOffset) redirectBackOffset = maxRedirectBackOffset;
+  *redirectBackOffsetPtr = redirectBackOffset;
+  uint32_t redirectPageOffset = maxRedirectBackOffset - redirectBackOffset;
+  uint32_t luaRedirectCount = luaRedirectTotal - redirectPageOffset;
   if (luaRedirectCount > MAX_LUA_REDIRECT_ITEMS) luaRedirectCount = MAX_LUA_REDIRECT_ITEMS;
-  LuaMenuItem **luaRedirectItems = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  LuaMenuItem **luaRedirectItems = (LuaMenuItem **)luaRedirectArr->items + redirectPageOffset;
 
   uint8_t gameItemCount = realItemCount + (uint8_t)luaRedirectCount;
 
@@ -611,6 +635,17 @@ void menu_render_frame(void) {
   *menuItemCountPtr = totalRowCount;
   *iconDynamicBoundaryPtr = gameItemCount;
 
+  int32_t firstRedirectIdx = -1, lastRedirectIdx = -1;
+  {
+    int32_t idx;
+    for (idx = 0; idx < virtualCount; idx++) {
+      if (virtualRows[idx].kind == kVirtualRowLuaRedirect) {
+        if (firstRedirectIdx < 0) firstRedirectIdx = idx;
+        lastRedirectIdx = idx;
+      }
+    }
+  }
+
   // selection / input handling
   {
     uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, menuHighlightedIndex);
@@ -624,14 +659,34 @@ void menu_render_frame(void) {
       }
       *FW_RAM_PTR(uint8_t *, menuScrollOffset, 1) = initialScroll;
     } else if (transitionPhase == 0) {
+      uint8_t preNavIndex = *highlightedIndexPtr;
+
       int32_t upPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonUp);
+      int32_t downPressed = 0;
       if (upPressed != 0) {
         FW_CALL(void, (void), menu_selectPreviousMenuItem);
       } else {
-        int32_t downPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonDown);
+        downPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonDown);
         if (downPressed != 0) {
           FW_CALL(void, (void), menu_selectNextMenuItem);
         }
+      }
+
+      if (upPressed != 0 || downPressed != 0) {
+        uint8_t postNavIndex = *highlightedIndexPtr;
+
+        redirect_page_cross_check(
+          upPressed,
+          downPressed,
+          preNavIndex,
+          postNavIndex,
+          firstRedirectIdx,
+          lastRedirectIdx,
+          highlightedIndexPtr,
+          redirectBackOffsetPtr,
+          redirectBackOffset,
+          maxRedirectBackOffset
+        );
       }
 
       uint8_t highlightedIndex = *highlightedIndexPtr;
@@ -811,14 +866,38 @@ void menu_render_frame(void) {
     float *crankAccumPtr = FW_PTR(float *, crankScrollAccumulator);
     float crankDelta = FW_CALL(float, (void), pd_getCrankChange);
     float crankAccum = *crankAccumPtr + crankDelta;
+    int32_t crankUpPressed = 0, crankDownPressed = 0;
     if (crankAccum > 36.0f) {
       crankAccum = 0.0f;
-      FW_CALL(void, (void), menu_selectNextMenuItem);
+      crankDownPressed = 1;
     } else if (crankAccum < -36.0f) {
       crankAccum = 0.0f;
-      FW_CALL(void, (void), menu_selectPreviousMenuItem);
+      crankUpPressed = 1;
     }
     *crankAccumPtr = crankAccum;
+
+    if (crankUpPressed != 0 || crankDownPressed != 0) {
+      uint8_t *crankHighlightedIndexPtr = FW_PTR(uint8_t *, menuHighlightedIndex);
+      uint8_t crankPreNavIndex = *crankHighlightedIndexPtr;
+      if (crankUpPressed != 0) {
+        FW_CALL(void, (void), menu_selectPreviousMenuItem);
+      } else {
+        FW_CALL(void, (void), menu_selectNextMenuItem);
+      }
+      uint8_t crankPostNavIndex = *crankHighlightedIndexPtr;
+      redirect_page_cross_check(
+        crankUpPressed,
+        crankDownPressed,
+        crankPreNavIndex,
+        crankPostNavIndex,
+        firstRedirectIdx,
+        lastRedirectIdx,
+        crankHighlightedIndexPtr,
+        redirectBackOffsetPtr,
+        redirectBackOffset,
+        maxRedirectBackOffset
+      );
+    }
   }
 
   {
@@ -1188,7 +1267,7 @@ void menu_render_frame(void) {
         }
 
         int32_t rowAdvance = 31;
-        if (gameItemCount != 0 && i == (int32_t)gameItemCount - 1) {
+        if (gameItemCount != 0 && i == (int32_t)gameItemCount - 1 && redirectBackOffset == 0) {
           fillRect(fakeCtx, itemX - 2, itemY + 33, 178, 2, kColorBlack);
           rowAdvance = 39;
         }
@@ -1204,18 +1283,28 @@ void menu_render_frame(void) {
         const int32_t barGap = 1;
         const int32_t barWidth = 2;
         const int32_t trackTop = 5;
-        const int32_t trackHeight = MENU_VISIBLE_ROWS * 31 - 1;
+        int32_t trackHeight = MENU_VISIBLE_ROWS * 31 - 1;
+        int32_t dividerLocalRow = (redirectBackOffset == 0) ? (int32_t)gameItemCount - 1 : -1;
+        if (dividerLocalRow >= (int32_t)scrollOffset && dividerLocalRow < (int32_t)scrollOffset + MENU_VISIBLE_ROWS - 1) {
+          trackHeight += 8;
+        }
 
         const int32_t barX = 400 - barWidth + panelXBase - barGap;
 
-        int32_t thumbHeight = (trackHeight * MENU_VISIBLE_ROWS) / (int32_t)totalRowCount;
+        int32_t trueTotalRowCount = (int32_t)totalRowCount + (int32_t)maxRedirectBackOffset;
+        int32_t trueScrollOffset = (int32_t)scrollOffset;
+        if (firstRedirectIdx >= 0 && trueScrollOffset >= firstRedirectIdx) {
+          trueScrollOffset += (int32_t)redirectPageOffset;
+        }
+
+        int32_t thumbHeight = (trackHeight * MENU_VISIBLE_ROWS) / trueTotalRowCount;
         const int32_t minThumbHeight = 10;
         if (thumbHeight < minThumbHeight) thumbHeight = minThumbHeight;
         if (thumbHeight > trackHeight) thumbHeight = trackHeight;
 
-        int32_t scrollRange = (int32_t)totalRowCount - MENU_VISIBLE_ROWS;
+        int32_t scrollRange = trueTotalRowCount - MENU_VISIBLE_ROWS;
         int32_t thumbTravel = trackHeight - thumbHeight;
-        int32_t thumbY = trackTop + ((scrollRange > 0) ? ((int32_t)scrollOffset * thumbTravel) / scrollRange : 0);
+        int32_t thumbY = trackTop + ((scrollRange > 0) ? (trueScrollOffset * thumbTravel) / scrollRange : 0);
 
         fillRect(fakeCtx, barX, thumbY, barWidth, thumbHeight, kColorBlack);
       }

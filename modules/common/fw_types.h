@@ -54,6 +54,12 @@ typedef struct SystemMenuValueList {
   uint32_t count;
 } SystemMenuValueList;
 
+typedef struct PtrArray {
+  void **items;
+  uint32_t count;
+  uint32_t capacity;
+} PtrArray;
+
 typedef struct SystemMenuItem {
   uint8_t type;          /// SystemMenuItemType
   uint8_t _unknown[0xb]; // TODO: figure out what this is
