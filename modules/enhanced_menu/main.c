@@ -166,10 +166,16 @@ static void lua_redirect_add(LuaMenuItem *item) {
   }
 }
 
+typedef void (*CApiMenuItemCallbackFn)(void *userdata);
+
 static void invoke_lua_redirect_item_callback(LuaMenuItem *item) {
+  if (item->luaCallbackRef == -2) {
+    if (item->callback != (void *)0) ((CApiMenuItemCallbackFn)item->callback)(item->userdata);
+    return;
+  }
+
   void *L = *FW_PTR(void **, currentLuaState);
   if (L == (void *)0) return;
-  if (item->luaCallbackRef == -2) return; // LUA_NOREF
   FW_CALL(void, (void *, int32_t, int32_t), lua_rawgeti, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX), item->luaCallbackRef);
   int32_t nargs = 0;
   if (item->type == kSystemMenuItemCheckbox) {
@@ -368,6 +374,89 @@ int32_t lua_get_menu_items_hook(void *L) {
     FW_CALL(void, (void *, int32_t, uint32_t), lua_seti, L, -2, nativeCount + i + 1);
   }
   return 1;
+}
+
+LuaMenuItem *capi_add_menu_item_hook(char *title, void *callback, void *userdata) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
+  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void), pd_getSystemMenu);
+  int32_t overCap = list->count > 2;
+
+  LuaMenuItem *item = overCap ? create_lua_menu_item_struct_ours((void *)0, title) : FW_CALL(LuaMenuItem *, (void *, char *), pd_newMenuItem, list, title);
+  if (item == (LuaMenuItem *)0) return (LuaMenuItem *)0;
+
+  item->callback = callback;
+  item->userdata = userdata;
+  if (overCap) lua_redirect_add(item);
+  return item;
+}
+
+LuaMenuItem *capi_add_checkmark_menu_item_hook(char *title, int32_t value, void *callback, void *userdata) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
+  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void), pd_getSystemMenu);
+  int32_t overCap = list->count > 2;
+
+  LuaMenuItem *item = overCap ? create_lua_menu_item_struct_ours((void *)0, title) : FW_CALL(LuaMenuItem *, (void *, char *), pd_newMenuItem, list, title);
+  if (item == (LuaMenuItem *)0) return (LuaMenuItem *)0;
+
+  item->type = kSystemMenuItemCheckbox;
+  item->value = value;
+  item->callback = callback;
+  item->userdata = userdata;
+  if (overCap) lua_redirect_add(item);
+  return item;
+}
+
+LuaMenuItem *capi_add_options_menu_item_hook(char *title, char **optionTitles, int32_t optionsCount, void *callback, void *userdata) {
+  if (optionTitles == (char **)0) return (LuaMenuItem *)0;
+
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
+  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void), pd_getSystemMenu);
+  int32_t overCap = list->count > 2;
+
+  LuaMenuItem *item = overCap ? create_lua_menu_item_struct_ours((void *)0, title) : FW_CALL(LuaMenuItem *, (void *, char *), pd_newMenuItem, list, title);
+  if (item == (LuaMenuItem *)0) return (LuaMenuItem *)0;
+  item->type = kSystemMenuItemList;
+
+  void *optsArr = FW_CALL(void *, (void *, int32_t), pd_realloc, (void *)0, 0xc);
+  item->list = (SystemMenuValueList *)optsArr;
+  FW_CALL(void, (void *, int32_t), pd_ptrArray_init, optsArr, 4);
+
+  int32_t i;
+  for (i = 0; i < optionsCount; i++) {
+    void *labelHandle = FW_CALL(void *, (char *), pd_strdup, optionTitles[i]);
+    FW_CALL(void, (void *, void *), pd_ptrArray_add, item->list, labelHandle);
+  }
+
+  item->callback = callback;
+  item->userdata = userdata;
+  if (overCap) lua_redirect_add(item);
+  return item;
+}
+
+void capi_remove_menu_item_hook(LuaMenuItem *item) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
+
+  if (lua_redirect_remove(item)) {
+    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, item);
+  } else {
+    LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void), pd_getSystemMenu);
+    FW_CALL(void, (void *, LuaMenuItem *), pd_removeMenuItem, list, item);
+  }
+}
+
+void capi_remove_all_menu_items_hook(void) {
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
+
+  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void), pd_getSystemMenu);
+  FW_CALL(void, (void *), pd_removeAllMenuItems, list);
+
+  uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
+  LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
+  uint32_t i;
+  for (i = 0; i < *countPtr; i++) {
+    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, items[i]);
+  }
+  *countPtr = 0;
 }
 
 static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customBgHandle) {

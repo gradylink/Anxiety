@@ -89,3 +89,38 @@ pdfw.write_bytes(get_menu_items_va, pdfw.assemble(get_menu_items_va, string.form
 pdfw.log(string.format(
     "enhanced_menu: redirected pc_getMenuItems entry at 0x%x -> lua_get_menu_items_hook 0x%x",
     get_menu_items_va, main.lua_get_menu_items_hook))
+
+local add_menu_item_va = fw_symbols.resolve("addMenuItem") & ~1
+pdfw.write_bytes(add_menu_item_va, pdfw.assemble(add_menu_item_va, string.format(
+    "b.w 0x%x", main.capi_add_menu_item_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected addMenuItem entry at 0x%x -> capi_add_menu_item_hook 0x%x",
+    add_menu_item_va, main.capi_add_menu_item_hook))
+
+local add_checkmark_menu_item_va = fw_symbols.resolve("addCheckmarkMenuItem") & ~1
+pdfw.write_bytes(add_checkmark_menu_item_va, pdfw.assemble(add_checkmark_menu_item_va, string.format(
+    "b.w 0x%x", main.capi_add_checkmark_menu_item_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected addCheckmarkMenuItem entry at 0x%x -> capi_add_checkmark_menu_item_hook 0x%x",
+    add_checkmark_menu_item_va, main.capi_add_checkmark_menu_item_hook))
+
+local add_options_menu_item_va = fw_symbols.resolve("addOptionsMenuItem") & ~1
+pdfw.write_bytes(add_options_menu_item_va, pdfw.assemble(add_options_menu_item_va, string.format(
+    "b.w 0x%x", main.capi_add_options_menu_item_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected addOptionsMenuItem entry at 0x%x -> capi_add_options_menu_item_hook 0x%x",
+    add_options_menu_item_va, main.capi_add_options_menu_item_hook))
+
+local capi_remove_menu_item_va = fw_symbols.resolve("removeMenuItem") & ~1
+pdfw.write_bytes(capi_remove_menu_item_va, pdfw.assemble(capi_remove_menu_item_va, string.format(
+    "b.w 0x%x", main.capi_remove_menu_item_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected removeMenuItem entry at 0x%x -> capi_remove_menu_item_hook 0x%x",
+    capi_remove_menu_item_va, main.capi_remove_menu_item_hook))
+
+local capi_remove_all_menu_items_va = fw_symbols.resolve("removeAllMenuItems") & ~1
+pdfw.write_bytes(capi_remove_all_menu_items_va, pdfw.assemble(capi_remove_all_menu_items_va, string.format(
+    "b.w 0x%x", main.capi_remove_all_menu_items_hook)))
+pdfw.log(string.format(
+    "enhanced_menu: redirected removeAllMenuItems entry at 0x%x -> capi_remove_all_menu_items_hook 0x%x",
+    capi_remove_all_menu_items_va, main.capi_remove_all_menu_items_hook))

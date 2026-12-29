@@ -1,0 +1,6 @@
+name=Menu Redirect Demo (C API)
+author=anxiety
+description=Exercises playdate->system add/removeMenuItem past the native item cap
+bundleID=link.grady.anxiety.menuredirectdemo-c
+version=1.0
+buildNumber=1
