@@ -30,6 +30,8 @@ using anxiety::FirmwareImage;
 using anxiety::PatchMetadata;
 using anxiety::PatchPackage;
 using anxiety::PatchVm;
+using anxiety::PdosFileOp;
+using anxiety::PdosFileOpKind;
 
 [[noreturn]] void fail(const std::string &message) {
   std::cerr << "error: " << message << "\n";
@@ -272,6 +274,7 @@ struct TomlDocument {
   TomlTable patch;
   std::vector<TomlTable> blobs;
   std::vector<TomlTable> cFiles;
+  std::vector<TomlTable> files;
 };
 
 TomlTable tomlTableFrom(const toml::table &table, const std::string &path, const std::string &context) {
@@ -324,6 +327,13 @@ TomlDocument parseAnxietyToml(const std::string &path) {
       doc.cFiles.push_back(tomlTableFrom(*t, path, "c_files"));
     }
   }
+  if (const toml::array *files = root["files"].as_array()) {
+    for (auto &&elem : *files) {
+      const toml::table *t = elem.as_table();
+      if (!t) fail(std::format("{}: [[files]] entries must be tables", path));
+      doc.files.push_back(tomlTableFrom(*t, path, "files"));
+    }
+  }
   return doc;
 }
 
@@ -332,12 +342,19 @@ struct CipherInputs {
   std::string unlockKey;
 };
 
-CipherInputs takeCipherInputs(std::vector<std::string> &args) {
+std::optional<CipherInputs> takeOptionalCipherInputs(std::vector<std::string> &args) {
   std::optional<std::string> pdKeyPath = takeFlag(args, "--pdkey");
   std::optional<std::string> unlockKey = takeFlag(args, "--unlock-key");
+  if (!pdKeyPath && !unlockKey) return std::nullopt;
   if (!pdKeyPath) fail("this command needs --pdkey <path>");
   if (!unlockKey) fail("this command needs --unlock-key <value>");
   return CipherInputs{readFileBytes(*pdKeyPath), *unlockKey};
+}
+
+CipherInputs takeCipherInputs(std::vector<std::string> &args) {
+  std::optional<CipherInputs> inputs = takeOptionalCipherInputs(args);
+  if (!inputs) fail("this command needs --pdkey <path> and --unlock-key <value>");
+  return *inputs;
 }
 
 struct CompiledModule {
@@ -521,31 +538,6 @@ CompiledModule compileCModule(
   return CompiledModule{std::move(blobBytes), symbolsLua.str(), exports.size(), importCount};
 }
 
-int cmdCompileC(std::vector<std::string> args) {
-  std::optional<std::string> out = takeFlag(args, "-o");
-  if (!out) out = takeFlag(args, "--out");
-  std::optional<std::string> symbolsOut = takeFlag(args, "--symbols");
-  std::optional<std::string> prefixOpt = takeFlag(args, "--toolchain-prefix");
-  std::vector<std::string> defines = takeAllFlags(args, "--define");
-  std::vector<std::string> includeDirs = takeAllFlags(args, "--include-dir");
-  bool keepBuildDir = takeBoolFlag(args, "--keep-build-dir");
-
-  if (args.empty()) fail("compile-c needs at least one <source.c> -o <out.bin> --symbols <out_symbols.lua>");
-  if (!out) fail("compile-c needs -o <out.bin>");
-  if (!symbolsOut) fail("compile-c needs --symbols <out_symbols.lua>");
-
-  std::string prefix = prefixOpt.value_or("arm-none-eabi-");
-  CompiledModule module = compileCModule(args, prefix, defines, includeDirs, keepBuildDir);
-
-  writeFileBytes(*out, module.blobBytes);
-  std::ofstream symbolsFile(*symbolsOut, std::ios::binary);
-  if (!symbolsFile) fail(std::format("could not open '{}' for writing", *symbolsOut));
-  symbolsFile << module.symbolsLuaSource;
-
-  std::cout << std::format("wrote {} ({} bytes), {} export(s), {} import(s) -> {}\n", *out, module.blobBytes.size(), module.exportCount, module.importCount, *symbolsOut);
-  return 0;
-}
-
 int cmdBuild(std::vector<std::string> args) {
   std::optional<std::string> out = takeFlag(args, "-o");
   if (!out) out = takeFlag(args, "--out");
@@ -566,12 +558,14 @@ int cmdBuild(std::vector<std::string> args) {
   std::string description = doc.patch.getString("description", "");
   std::string version = doc.patch.requireString("version", tomlPathStr);
   std::vector<std::string> dependencies = doc.patch.getArray("dependencies");
-  std::string manifestRel = doc.patch.getString("manifest", "manifest.lua");
+  std::optional<std::string> manifestKey = doc.patch.strings.count("manifest") ? std::optional(doc.patch.strings.at("manifest")) : std::nullopt;
 
   std::string prefix = prefixOpt.value_or("arm-none-eabi-");
 
   PatchPackage package;
-  package.manifestSource = readFileText((baseDir / manifestRel).string());
+
+  fs::path manifestPath = baseDir / manifestKey.value_or("manifest.lua");
+  if (manifestKey || fs::exists(manifestPath)) package.manifestSource = readFileText(manifestPath.string());
 
   for (const TomlTable &cf : doc.cFiles) {
     std::vector<std::string> sources = cf.getArray("sources");
@@ -600,6 +594,24 @@ int cmdBuild(std::vector<std::string> args) {
     package.blobs[blobName] = readFileBytes((baseDir / blobPath).string());
   }
 
+  for (const TomlTable &f : doc.files) {
+    std::string opStr = f.requireString("op", tomlPathStr);
+    std::string entryPath = f.requireString("path", tomlPathStr);
+    anxiety::PdosFileOpKind op;
+    if (opStr == "add") op = anxiety::PdosFileOpKind::Add;
+    else if (opStr == "remove") op = anxiety::PdosFileOpKind::Remove;
+    else if (opStr == "replace") op = anxiety::PdosFileOpKind::Replace;
+    else fail(std::format("{}: [[files]] entry for '{}' has unknown op '{}' (want add/remove/replace)", tomlPathStr, entryPath, opStr));
+
+    std::string blobName;
+    if (op != anxiety::PdosFileOpKind::Remove) {
+      std::string source = f.requireString("source", tomlPathStr);
+      blobName = entryPath;
+      package.blobs[blobName] = readFileBytes((baseDir / source).string());
+    }
+    package.fileOps.push_back(anxiety::PdosFileOp{op, entryPath, blobName});
+  }
+
   PatchMetadata metadata;
   metadata.id = id;
   metadata.name = name;
@@ -612,12 +624,13 @@ int cmdBuild(std::vector<std::string> args) {
   package.saveToFile(outPath.string());
 
   std::cout << std::format(
-    "wrote {} (id={}, version={}, manifest: {} bytes, {} blob(s), {} dependenc{})\n",
+    "wrote {} (id={}, version={}, manifest: {} bytes, {} blob(s), {} file op(s), {} dependenc{})\n",
     outPath.string(),
     id,
     version,
     package.manifestSource.size(),
     package.blobs.size(),
+    package.fileOps.size(),
     dependencies.size(),
     dependencies.size() == 1 ? "y" : "ies"
   );
@@ -633,29 +646,13 @@ Usage:
   anxiety apply   <firmware.bin> <patch.anxp> -o <out.bin>
                   [--base-va 0xADDR] [--header-size 0xN] [--free-space START:END]
                   [--symbols <symbols.db>]
-  anxiety pack    <manifest.lua> -o <out.anxp> [--blob name=path ...]
+                  Low-level/debug: applies a patch's manifest straight to a bare
+                  decrypted firmware dump, with no .pdos and no crypto involved.
+                  A patch's [[files]] entries (see below) are not applied by
+                  this command, since there's no pdos here for them to target.
   anxiety unpack  <patch.anxp> -o <dir>
   anxiety decrypt <firmware.enc> -o <out.bin> --pdkey <path> --unlock-key <value>
   anxiety encrypt <firmware.bin> -o <out.enc> --pdkey <path> --unlock-key <value> --original <original.enc>
-
-  anxiety compile-c <source1.c> [source2.c ...] -o <out.bin> --symbols <out_symbols.lua>
-                  [--toolchain-prefix arm-none-eabi-] [--define NAME=VALUE ...]
-                  [--include-dir DIR ...] [--keep-build-dir]
-                  Compiles one or more C sources into a flat, position-independent
-                  blob suitable for pdfw.alloc + pdfw.write_bytes: no globals,
-                  statics, string literals or const array initializers are
-                  allowed (anything needing its own fixed address) -- only
-                  function arguments, locals, hardcoded numeric addresses,
-                  FW_ADDR/FW_PTR/FW_CALL references (see modules/common/fw_api.h
-                  and docs/C_MODULES.md) to externally-resolved symbols, and
-                  ordinary C calls to external routines (including plain
-                  double arithmetic, which the compiler lowers to calls to
-                  the __aeabi_* soft-double helpers already in the firmware).
-                  --symbols writes a Lua table with two fields: exports (every
-                  exported function's byte offset into the blob, to add to
-                  module_va) and imports (every FW_ADDR/FW_CALL reference, as
-                  {symbol, offset} -- see modules/common/c_module.lua, which
-                  resolves and patches these before the blob is written).
 
   anxiety build [path to anxiety.toml, or its directory] [-o <out.anxp>]
                   [--toolchain-prefix arm-none-eabi-] [--keep-build-dir]
@@ -670,8 +667,9 @@ Usage:
   anxiety pdos-replace <in.pdos> <new-entry-file> -o <out.pdos> [--entry NAME]
                   Writes a new .pdos with one entry's bytes swapped in; every
                   other entry is copied over untouched (default entry: pdfw).
-  anxiety patch-pdos <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value>
-                  [--entry NAME] [--base-va 0xADDR] [--header-size 0xN] [--free-space START:END]
+  anxiety patch-pdos <in.pdos> <patch.anxp> -o <out.pdos>
+                  [--pdkey <path> --unlock-key <value>] [--entry NAME]
+                  [--base-va 0xADDR] [--header-size 0xN] [--free-space START:END]
                   [--set-version VALUE] [--version-entry NAME] [--symbols <symbols.db>]
                   Extracts pdfw from in.pdos, decrypts it, applies patch.anxp,
                   re-encrypts, and writes a new .pdos with everything else
@@ -731,30 +729,6 @@ int cmdApply(std::vector<std::string> args) {
   return 0;
 }
 
-int cmdPack(std::vector<std::string> args) {
-  std::optional<std::string> out = takeFlag(args, "-o");
-  if (!out) out = takeFlag(args, "--out");
-  std::vector<std::string> blobSpecs = takeAllFlags(args, "--blob");
-
-  if (args.empty()) fail("pack needs <manifest.lua> -o <out.anxp>");
-  if (!out) fail("pack needs -o <out.anxp>");
-
-  PatchPackage package;
-  package.manifestSource = readFileText(args[0]);
-
-  for (const std::string &spec : blobSpecs) {
-    auto eq = spec.find('=');
-    if (eq == std::string::npos) fail(std::format("--blob wants name=path, got '{}'", spec));
-    std::string name = spec.substr(0, eq);
-    std::string path = spec.substr(eq + 1);
-    package.blobs[name] = readFileBytes(path);
-  }
-
-  package.saveToFile(*out);
-  std::cout << std::format("wrote {} (manifest: {} bytes, {} blob(s))\n", *out, package.manifestSource.size(), package.blobs.size());
-  return 0;
-}
-
 int cmdUnpack(std::vector<std::string> args) {
   std::optional<std::string> outDir = takeFlag(args, "-o");
   if (!outDir) outDir = takeFlag(args, "--out");
@@ -770,9 +744,21 @@ int cmdUnpack(std::vector<std::string> args) {
   manifestOut << package.manifestSource;
   manifestOut.close();
 
-  for (const auto &[name, data] : package.blobs) writeFileBytes(*outDir + "/blobs/" + name, data);
+  for (const auto &[name, data] : package.blobs) {
+    std::filesystem::path blobPath = std::filesystem::path(*outDir) / "blobs" / name;
+    std::filesystem::create_directories(blobPath.parent_path());
+    writeFileBytes(blobPath.string(), data);
+  }
 
-  std::cout << std::format("unpacked {} manifest + {} blob(s) into {}\n", 1, package.blobs.size(), *outDir);
+  if (!package.fileOps.empty()) {
+    std::ofstream fileOpsOut(*outDir + "/file_ops.txt", std::ios::binary);
+    for (const PdosFileOp &op : package.fileOps) {
+      const char *opName = op.op == anxiety::PdosFileOpKind::Add ? "add" : op.op == anxiety::PdosFileOpKind::Remove ? "remove" : "replace";
+      fileOpsOut << std::format("{} {}\n", opName, op.path);
+    }
+  }
+
+  std::cout << std::format("unpacked {} manifest + {} blob(s) + {} file op(s) into {}\n", 1, package.blobs.size(), package.fileOps.size(), *outDir);
   return 0;
 }
 
@@ -849,46 +835,67 @@ int cmdPatchPdos(std::vector<std::string> args) {
   std::optional<std::string> setVersion = takeFlag(args, "--set-version");
   std::optional<std::string> versionEntry = takeFlag(args, "--version-entry");
   std::optional<std::string> symbolsDbPath = takeFlag(args, "--symbols");
-  CipherInputs cipherInputs = takeCipherInputs(args);
+  std::optional<CipherInputs> cipherInputs = takeOptionalCipherInputs(args);
 
-  if (args.size() < 2) fail("patch-pdos needs <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value>");
+  if (args.size() < 2) fail("patch-pdos needs <in.pdos> <patch.anxp> -o <out.pdos>");
   if (!out) fail("patch-pdos needs -o <out.pdos>");
 
   std::string entryName = entry.value_or("pdfw");
+  PatchPackage package = PatchPackage::loadFromFile(args[1]);
+  bool touchesFirmware = !package.manifestSource.empty();
 
-  auto rawContainer = anxietycli::readZipEntry(args[0], entryName);
-  if (!rawContainer) fail(std::format("'{}' has no entry named '{}'", args[0], entryName));
+  std::vector<anxietycli::PdosEdit> edits;
 
-  auto cipher = anxiety::createFirmwareCipher();
-  std::vector<std::uint8_t> decryptedBytes = cipher->decrypt(*rawContainer, cipherInputs.pdKey, cipherInputs.unlockKey);
+  if (touchesFirmware) {
+    if (!cipherInputs) fail("this patch has a firmware manifest, so patch-pdos needs --pdkey <path> and --unlock-key <value>");
 
-  std::uint32_t baseVa = baseVaStr ? parseAddress(*baseVaStr) : FirmwareImage::defaultBaseVa;
-  std::uint32_t headerSize = headerSizeStr ? parseAddress(*headerSizeStr) : FirmwareImage::defaultHeaderSize;
-  FirmwareImage image(std::move(decryptedBytes), baseVa, headerSize);
+    auto rawContainer = anxietycli::readZipEntry(args[0], entryName);
+    if (!rawContainer) fail(std::format("'{}' has no entry named '{}'", args[0], entryName));
 
-  if (freeSpaceStr) {
-    auto colon = freeSpaceStr->find(':');
-    if (colon == std::string::npos) fail("--free-space wants START:END, e.g. --free-space 0x240e8200:0x24100000");
-    image.setFreeSpaceRange(parseAddress(freeSpaceStr->substr(0, colon)), parseAddress(freeSpaceStr->substr(colon + 1)));
+    auto cipher = anxiety::createFirmwareCipher();
+    std::vector<std::uint8_t> decryptedBytes = cipher->decrypt(*rawContainer, cipherInputs->pdKey, cipherInputs->unlockKey);
+
+    std::uint32_t baseVa = baseVaStr ? parseAddress(*baseVaStr) : FirmwareImage::defaultBaseVa;
+    std::uint32_t headerSize = headerSizeStr ? parseAddress(*headerSizeStr) : FirmwareImage::defaultHeaderSize;
+    FirmwareImage image(std::move(decryptedBytes), baseVa, headerSize);
+
+    if (freeSpaceStr) {
+      auto colon = freeSpaceStr->find(':');
+      if (colon == std::string::npos) fail("--free-space wants START:END, e.g. --free-space 0x240e8200:0x24100000");
+      image.setFreeSpaceRange(parseAddress(freeSpaceStr->substr(0, colon)), parseAddress(freeSpaceStr->substr(colon + 1)));
+    }
+
+    std::optional<std::map<std::string, std::uint32_t>> symbols;
+    if (symbolsDbPath) symbols = anxiety::loadSymbolDb(*symbolsDbPath);
+
+    PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; }, symbols ? &*symbols : nullptr);
+    vm.run();
+
+    std::vector<std::uint8_t> reEncrypted = cipher->encrypt(image.bytes(), *rawContainer, cipherInputs->pdKey, cipherInputs->unlockKey);
+    std::cout << std::format("patched '{}' ({} byte decrypted image)\n", entryName, image.size());
+    edits.push_back(anxietycli::PdosEdit{anxietycli::PdosEdit::Op::Replace, entryName, std::move(reEncrypted)});
   }
 
-  std::optional<std::map<std::string, std::uint32_t>> symbols;
-  if (symbolsDbPath) symbols = anxiety::loadSymbolDb(*symbolsDbPath);
+  for (const PdosFileOp &fileOp : package.fileOps) {
+    anxietycli::PdosEdit::Op op = fileOp.op == PdosFileOpKind::Add       ? anxietycli::PdosEdit::Op::Add
+                                   : fileOp.op == PdosFileOpKind::Remove ? anxietycli::PdosEdit::Op::Remove
+                                                                         : anxietycli::PdosEdit::Op::Replace;
+    std::vector<std::uint8_t> data;
+    if (op != anxietycli::PdosEdit::Op::Remove) {
+      auto it = package.blobs.find(fileOp.blobName);
+      if (it == package.blobs.end()) fail(std::format("patch '{}' has a [[files]] entry for '{}' with no matching blob '{}'", args[1], fileOp.path, fileOp.blobName));
+      data = it->second;
+    }
+    edits.push_back(anxietycli::PdosEdit{op, fileOp.path, std::move(data)});
+  }
 
-  PatchPackage package = PatchPackage::loadFromFile(args[1]);
-  PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; }, symbols ? &*symbols : nullptr);
-  vm.run();
-
-  std::vector<std::uint8_t> reEncrypted = cipher->encrypt(image.bytes(), *rawContainer, cipherInputs.pdKey, cipherInputs.unlockKey);
-
-  std::map<std::string, std::vector<std::uint8_t>> replacements = {{entryName, reEncrypted}};
   if (setVersion) {
     std::string versionEntryName = versionEntry.value_or("version");
-    replacements[versionEntryName] = std::vector<std::uint8_t>(setVersion->begin(), setVersion->end());
+    edits.push_back(anxietycli::PdosEdit{anxietycli::PdosEdit::Op::Replace, versionEntryName, std::vector<std::uint8_t>(setVersion->begin(), setVersion->end())});
   }
 
-  anxietycli::replaceZipEntries(args[0], *out, replacements);
-  std::cout << std::format("wrote {} ({} byte '{}' entry, from a {} byte decrypted image", *out, reEncrypted.size(), entryName, image.size());
+  anxietycli::applyPdosEdits(args[0], *out, edits);
+  std::cout << std::format("wrote {} ({} file op(s) applied", *out, edits.size());
   if (setVersion) std::cout << std::format(", version set to '{}'", *setVersion);
   std::cout << ")\n";
   return 0;
@@ -909,9 +916,7 @@ int main(int argc, char **argv) {
   try {
     if (command == "inspect") return cmdInspect(args);
     if (command == "apply") return cmdApply(args);
-    if (command == "compile-c") return cmdCompileC(args);
     if (command == "build") return cmdBuild(args);
-    if (command == "pack") return cmdPack(args);
     if (command == "unpack") return cmdUnpack(args);
     if (command == "decrypt") return cmdDecrypt(args);
     if (command == "encrypt") return cmdEncrypt(args);

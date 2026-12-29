@@ -151,4 +151,96 @@ void replaceZipEntry(const std::string &inPath, const std::string &outPath, cons
   replaceZipEntries(inPath, outPath, {{entryName, newData}});
 }
 
+void applyPdosEdits(const std::string &inPath, const std::string &outPath, const std::vector<PdosEdit> &edits) {
+  if (std::filesystem::absolute(inPath) == std::filesystem::absolute(outPath))
+    throw std::runtime_error(std::format("won't write '{}' over itself -- the writer truncates it before the reader finishes; write to a different path instead", outPath));
+
+  ZipReader reader(inPath);
+  mz_uint fileCount = mz_zip_reader_get_num_files(reader.handle());
+
+  std::map<std::string, const PdosEdit *> removes;
+  std::map<std::string, const PdosEdit *> replaces;
+  std::vector<const PdosEdit *> adds;
+  for (const PdosEdit &edit : edits) {
+    if (edit.op == PdosEdit::Op::Remove) removes[edit.path] = &edit;
+    else if (edit.op == PdosEdit::Op::Replace) replaces[edit.path] = &edit;
+    else adds.push_back(&edit);
+  }
+
+  std::map<std::string, bool> existing;
+  for (mz_uint i = 0; i < fileCount; ++i) {
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_file_stat(reader.handle(), i, &stat)) throw std::runtime_error(std::format("could not stat entry {} in '{}'", i, inPath));
+    existing[stat.m_filename] = true;
+  }
+
+  for (const auto &[name, edit] : removes) {
+    if (!existing.count(name)) throw std::runtime_error(std::format("'{}' has no entry named '{}' to remove", inPath, name));
+  }
+  for (const auto &[name, edit] : replaces) {
+    if (!existing.count(name)) throw std::runtime_error(std::format("'{}' has no entry named '{}' to replace", inPath, name));
+  }
+  for (const PdosEdit *edit : adds) {
+    if (existing.count(edit->path)) throw std::runtime_error(std::format("'{}' already has an entry named '{}' -- use replace, not add", inPath, edit->path));
+  }
+
+  mz_zip_archive writer;
+  std::memset(&writer, 0, sizeof(writer));
+  if (!mz_zip_writer_init_file(&writer, outPath.c_str(), 0)) throw std::runtime_error(std::format("could not create zip '{}'", outPath));
+
+  for (mz_uint i = 0; i < fileCount; ++i) {
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_file_stat(reader.handle(), i, &stat)) {
+      mz_zip_writer_end(&writer);
+      throw std::runtime_error(std::format("could not stat entry {} in '{}'", i, inPath));
+    }
+
+    if (removes.count(stat.m_filename)) continue;
+
+    auto replaceIt = replaces.find(stat.m_filename);
+    if (replaceIt != replaces.end()) {
+      const std::vector<std::uint8_t> &data = replaceIt->second->data;
+      MemReadContext ctx{data.data(), data.size()};
+      std::vector<std::uint8_t> localExtra = readLocalExtraField(inPath, stat.m_local_header_ofs);
+      if (!mz_zip_writer_add_read_buf_callback(
+            &writer,
+            stat.m_filename,
+            memReadCallback,
+            &ctx,
+            data.size(),
+            &stat.m_time,
+            nullptr,
+            0,
+            static_cast<mz_uint>(MZ_DEFAULT_LEVEL) | static_cast<mz_uint>(MZ_ZIP_FLAG_WRITE_HEADER_SET_SIZE) | static_cast<mz_uint>(MZ_ZIP_FLAG_ASCII_FILENAME),
+            reinterpret_cast<const char *>(localExtra.data()),
+            static_cast<mz_uint>(localExtra.size()),
+            nullptr,
+            0
+          )) {
+        mz_zip_writer_end(&writer);
+        throw std::runtime_error(std::format("could not write replacement entry '{}' into '{}'", stat.m_filename, outPath));
+      }
+      continue;
+    }
+
+    if (!mz_zip_writer_add_from_zip_reader(&writer, reader.handle(), i)) {
+      mz_zip_writer_end(&writer);
+      throw std::runtime_error(std::format("could not copy entry '{}' into '{}'", stat.m_filename, outPath));
+    }
+  }
+
+  for (const PdosEdit *edit : adds) {
+    if (!mz_zip_writer_add_mem(&writer, edit->path.c_str(), edit->data.data(), edit->data.size(), static_cast<mz_uint>(MZ_DEFAULT_LEVEL))) {
+      mz_zip_writer_end(&writer);
+      throw std::runtime_error(std::format("could not add new entry '{}' into '{}'", edit->path, outPath));
+    }
+  }
+
+  if (!mz_zip_writer_finalize_archive(&writer)) {
+    mz_zip_writer_end(&writer);
+    throw std::runtime_error(std::format("could not finalize zip '{}'", outPath));
+  }
+  mz_zip_writer_end(&writer);
+}
+
 } // namespace anxietycli

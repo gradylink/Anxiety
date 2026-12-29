@@ -9,10 +9,11 @@ namespace anxiety {
 namespace {
 
 constexpr std::array<char, 4> magic = {'A', 'N', 'X', 'P'};
-constexpr std::uint16_t version = 1;
+constexpr std::uint16_t version = 2;
 constexpr std::uint8_t recordManifest = 1;
 constexpr std::uint8_t recordBlob = 2;
 constexpr std::uint8_t recordMetadata = 3;
+constexpr std::uint8_t recordFileOp = 4;
 
 class FileReader {
 public:
@@ -135,14 +136,12 @@ PatchPackage PatchPackage::loadFromFile(const std::string &path) {
   r.readU16(); // reserved
 
   PatchPackage package;
-  bool haveManifest = false;
 
   while (!r.atEof()) {
     std::uint8_t kind = r.readU8();
     if (kind == recordManifest) {
       std::uint32_t length = r.readU32();
       package.manifestSource = r.readString(length);
-      haveManifest = true;
     } else if (kind == recordBlob) {
       std::uint16_t nameLen = r.readU16();
       std::string name = r.readString(nameLen);
@@ -158,12 +157,16 @@ PatchPackage PatchPackage::loadFromFile(const std::string &path) {
       metadata.dependencies.reserve(depCount);
       for (std::uint16_t i = 0; i < depCount; ++i) metadata.dependencies.push_back(r.readLenString());
       package.metadata = std::move(metadata);
+    } else if (kind == recordFileOp) {
+      auto op = static_cast<PdosFileOpKind>(r.readU8());
+      std::string entryPath = r.readLenString();
+      std::string blobName = r.readLenString();
+      package.fileOps.push_back(PdosFileOp{op, std::move(entryPath), std::move(blobName)});
     } else {
       throw PatchContainerError(std::format("'{}' has an unknown record kind ({})", path, kind));
     }
   }
 
-  if (!haveManifest) throw PatchContainerError(std::format("'{}' has no manifest record", path));
   return package;
 }
 
@@ -193,6 +196,13 @@ void PatchPackage::saveToFile(const std::string &path) const {
     w.writeLenString(metadata->version);
     w.writeU16(static_cast<std::uint16_t>(metadata->dependencies.size()));
     for (const std::string &dep : metadata->dependencies) w.writeLenString(dep);
+  }
+
+  for (const PdosFileOp &fileOp : fileOps) {
+    w.writeU8(recordFileOp);
+    w.writeU8(static_cast<std::uint8_t>(fileOp.op));
+    w.writeLenString(fileOp.path);
+    w.writeLenString(fileOp.blobName);
   }
 }
 
