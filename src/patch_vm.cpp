@@ -11,6 +11,7 @@ extern "C" {
 
 #include <array>
 #include <format>
+#include <map>
 
 namespace anxiety {
 
@@ -25,6 +26,7 @@ struct ApiContext {
   Disassembler *disassembler;
   Assembler *assembler;
   std::optional<PatchRegistry> *registry;
+  const std::map<std::string, std::uint32_t> *symbols;
 };
 
 void pushVaArray(lua_State *L, const std::vector<std::uint32_t> &vas) {
@@ -428,6 +430,41 @@ int luaFindCallsTo(lua_State *L) {
   });
 }
 
+int luaFindSymbol(lua_State *L) {
+  return guarded(L, [&] {
+    const char *name = luaL_checkstring(L, 1);
+    const ApiContext &ctx = getContext(L);
+    if (ctx.symbols == nullptr) {
+      lua_pushnil(L);
+      return 1;
+    }
+    auto it = ctx.symbols->find(name);
+    if (it == ctx.symbols->end()) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_pushinteger(L, it->second);
+    return 1;
+  });
+}
+
+int luaListSymbols(lua_State *L) {
+  return guarded(L, [&] {
+    const ApiContext &ctx = getContext(L);
+    if (ctx.symbols == nullptr) {
+      lua_createtable(L, 0, 0);
+      return 1;
+    }
+    lua_createtable(L, static_cast<int>(ctx.symbols->size()), 0);
+    lua_Integer i = 1;
+    for (const auto &[name, va] : *ctx.symbols) {
+      lua_pushlstring(L, name.data(), name.size());
+      lua_rawseti(L, -2, i++);
+    }
+    return 1;
+  });
+}
+
 int luaAssemble(lua_State *L) {
   return guarded(L, [&] {
     std::uint32_t va = checkVa(L, 1);
@@ -475,6 +512,8 @@ const luaL_Reg apiFunctions[] = {
   {"find_pointer", luaFindPointer},
   {"disasm", luaDisasm},
   {"find_calls_to", luaFindCallsTo},
+  {"find_symbol", luaFindSymbol},
+  {"list_symbols", luaListSymbols},
   {"assemble", luaAssemble},
   {"log", luaLog},
   {nullptr, nullptr},
@@ -482,8 +521,13 @@ const luaL_Reg apiFunctions[] = {
 
 } // namespace
 
-PatchVm::PatchVm(FirmwareImage &image, const PatchPackage &package, std::function<void(const std::string &)> logFn)
-    : image_(image), package_(package), logFn_(std::move(logFn)) {
+PatchVm::PatchVm(
+  FirmwareImage &image,
+  const PatchPackage &package,
+  std::function<void(const std::string &)> logFn,
+  const std::map<std::string, std::uint32_t> *symbols
+)
+    : image_(image), package_(package), logFn_(std::move(logFn)), symbols_(symbols) {
   lua_ = luaL_newstate();
   if (lua_ == nullptr) throw PatchVmError("could not create Lua state (out of memory)");
 
@@ -511,6 +555,7 @@ void PatchVm::registerApi() {
   context.disassembler = &disassembler_;
   context.assembler = &assembler_;
   context.registry = &registry_;
+  context.symbols = symbols_;
 
   lua_pushlightuserdata(lua_, &context);
   lua_setfield(lua_, LUA_REGISTRYINDEX, contextRegistryKey);

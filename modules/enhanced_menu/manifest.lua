@@ -34,13 +34,13 @@ local resolve = ram_pool.make_resolve(custom_resolve)
 local main_syms = load(pdfw.get_blob("main_symbols.lua"))()
 local main = c_module.load_c_module(main_bytes, main_syms, resolve)
 
-local render_frame_va = fw_symbols.resolve("render_frame_va")
-local call_sites = pdfw.find_calls_to(render_frame_va)
+local menu_do_update_va = fw_symbols.resolve("menu_do_update_va")
+local call_sites = pdfw.find_calls_to(menu_do_update_va)
 if #call_sites == 0 then
-    error("could not find any caller of SystemMenu_RenderFrame -- this patch may not match your firmware build")
+    error("could not find any caller of menu_do_update -- this patch may not match your firmware build")
 end
 if #call_sites > 1 then
-    error(string.format("SystemMenu_RenderFrame has %d callers, expected exactly 1", #call_sites))
+    error(string.format("menu_do_update has %d callers, expected exactly 1", #call_sites))
 end
 local call_site_va = call_sites[1]
 local call_insn = pdfw.disasm(call_site_va, 4)[1]
@@ -57,35 +57,35 @@ pdfw.write_bytes(trampoline_va, pdfw.assemble(trampoline_va, string.format([[
 pdfw.write_bytes(call_site_va, pdfw.assemble(call_site_va, string.format("b.w 0x%x", trampoline_va)))
 
 pdfw.log(string.format(
-    "enhanced_menu: redirected SystemMenu_RenderFrame call at 0x%x -> trampoline 0x%x -> menu_render_frame 0x%x",
+    "enhanced_menu: redirected menu_do_update call at 0x%x -> trampoline 0x%x -> menu_render_frame 0x%x",
     call_site_va, trampoline_va, main.menu_render_frame))
 
-local create_menu_item_va = fw_symbols.resolve("CreateMenuItem") & ~1
+local create_menu_item_va = fw_symbols.resolve("pc_menuItem_new") & ~1
 
 pdfw.write_bytes(create_menu_item_va, pdfw.assemble(create_menu_item_va, string.format(
     "b.w 0x%x", main.lua_create_menu_item_hook)))
 
 pdfw.log(string.format(
-    "enhanced_menu: redirected CreateMenuItem entry at 0x%x -> lua_create_menu_item_hook 0x%x",
+    "enhanced_menu: redirected pc_menuItem_new entry at 0x%x -> lua_create_menu_item_hook 0x%x",
     create_menu_item_va, main.lua_create_menu_item_hook))
 
-local remove_menu_item_va = fw_symbols.resolve("LuaRemoveMenuItem") & ~1
+local remove_menu_item_va = fw_symbols.resolve("pc_removeMenuItem") & ~1
 pdfw.write_bytes(remove_menu_item_va, pdfw.assemble(remove_menu_item_va, string.format(
     "b.w 0x%x", main.lua_remove_menu_item_hook)))
 pdfw.log(string.format(
-    "enhanced_menu: redirected LuaRemoveMenuItem entry at 0x%x -> lua_remove_menu_item_hook 0x%x",
+    "enhanced_menu: redirected pc_removeMenuItem entry at 0x%x -> lua_remove_menu_item_hook 0x%x",
     remove_menu_item_va, main.lua_remove_menu_item_hook))
 
-local remove_all_menu_items_va = fw_symbols.resolve("LuaRemoveAllMenuItems") & ~1
+local remove_all_menu_items_va = fw_symbols.resolve("pc_removeAllMenuItems") & ~1
 pdfw.write_bytes(remove_all_menu_items_va, pdfw.assemble(remove_all_menu_items_va, string.format(
     "b.w 0x%x", main.lua_remove_all_menu_items_hook)))
 pdfw.log(string.format(
-    "enhanced_menu: redirected LuaRemoveAllMenuItems entry at 0x%x -> lua_remove_all_menu_items_hook 0x%x",
+    "enhanced_menu: redirected pc_removeAllMenuItems entry at 0x%x -> lua_remove_all_menu_items_hook 0x%x",
     remove_all_menu_items_va, main.lua_remove_all_menu_items_hook))
 
-local get_menu_items_va = fw_symbols.resolve("Lua_getMenuItems") & ~1
+local get_menu_items_va = fw_symbols.resolve("pc_getMenuItems") & ~1
 pdfw.write_bytes(get_menu_items_va, pdfw.assemble(get_menu_items_va, string.format(
     "b.w 0x%x", main.lua_get_menu_items_hook)))
 pdfw.log(string.format(
-    "enhanced_menu: redirected Lua_getMenuItems entry at 0x%x -> lua_get_menu_items_hook 0x%x",
+    "enhanced_menu: redirected pc_getMenuItems entry at 0x%x -> lua_get_menu_items_hook 0x%x",
     get_menu_items_va, main.lua_get_menu_items_hook))

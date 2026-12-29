@@ -26,6 +26,7 @@ add_library(anxiety STATIC
   src/disasm.cpp
   src/assembler.cpp
   src/instruction_pattern.cpp
+  src/symbol_db.cpp
   ${ANXIETY_CRYPTO_SOURCE}
 )
 add_library(anxiety::anxiety ALIAS anxiety)
@@ -41,6 +42,8 @@ cl_add_dep(anxiety capstone VERSION "5.0.3" PRIVATE STATIC)
 
 cl_add_recipe(keystone ${CMAKE_CURRENT_SOURCE_DIR}/cmake/keystone.cmake)
 cl_add_dep(anxiety keystone PRIVATE STATIC)
+
+cl_add_dep(anxiety sqlite3 PRIVATE STATIC)
 
 # For crypto dependencies
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/cmake/crypto.cmake)

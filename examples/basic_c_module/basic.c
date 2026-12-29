@@ -20,5 +20,5 @@ void on_counter_decremented(void) {
   buf[14] = 'O';
   buf[15] = 'K';
   buf[16] = '\0';
-  FW_CALL(void, (const char *), Debug_LogSerial, buf);
+  FW_CALL(void, (const char *), puts, buf);
 }

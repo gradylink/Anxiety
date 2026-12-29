@@ -2,7 +2,7 @@
 #include "fw_types.h"
 
 static int32_t get_current_volume_bars(void) {
-  uint8_t rawVolume = *FW_PTR(uint8_t *, g_rawSystemVolume);
+  uint8_t rawVolume = *FW_PTR(uint8_t *, rawSystemVolume);
   return (int32_t)((float)rawVolume / 255.0f * 11.0f + 0.5f);
 }
 
@@ -12,9 +12,9 @@ static void set_volume_bars(int32_t bars) {
   int32_t newRawVolume = (int32_t)((float)bars / 11.0f * 255.0f + 0.5f);
   if (newRawVolume < 0) newRawVolume = 0;
   if (newRawVolume > 255) newRawVolume = 255;
-  *FW_PTR(uint8_t *, g_rawSystemVolume) = (uint8_t)newRawVolume;
+  *FW_PTR(uint8_t *, rawSystemVolume) = (uint8_t)newRawVolume;
   if (bars >= 1) {
-    FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, (uint32_t)(bars + 7), 0, 0, 0);
+    FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, (uint32_t)(bars + 7), 0, 0, 0);
   }
 }
 
@@ -167,21 +167,21 @@ static void lua_redirect_add(LuaMenuItem *item) {
 }
 
 static void invoke_lua_redirect_item_callback(LuaMenuItem *item) {
-  void *L = *FW_PTR(void **, g_currentLuaState);
+  void *L = *FW_PTR(void **, currentLuaState);
   if (L == (void *)0) return;
   if (item->luaCallbackRef == -2) return; // LUA_NOREF
-  FW_CALL(void, (void *, int32_t, int32_t), Lua_RawGetI, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX), item->luaCallbackRef);
+  FW_CALL(void, (void *, int32_t, int32_t), lua_rawgeti, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX), item->luaCallbackRef);
   int32_t nargs = 0;
   if (item->type == kSystemMenuItemCheckbox) {
-    FW_CALL(void, (void *, int32_t), PostBoolResultEvent, L, item->value);
+    FW_CALL(void, (void *, int32_t), lua_pushboolean, L, item->value);
     nargs = 1;
   } else if (item->type == kSystemMenuItemList) {
     if (item->list != (SystemMenuValueList *)0 && item->value >= 0 && (uint32_t)item->value < item->list->count) {
-      FW_CALL(void, (void *, char *), Lua_PushString, L, item->list->labels[item->value]);
+      FW_CALL(void, (void *, char *), lua_pushstring, L, item->list->labels[item->value]);
       nargs = 1;
     }
   }
-  FW_CALL(int32_t, (void *, int32_t, int32_t, int32_t), Lua_ProtectedCall, L, nargs, 0, 1);
+  FW_CALL(int32_t, (void *, int32_t, int32_t, int32_t), lua_execOnThread, L, nargs, 0, 1);
 }
 
 static void lua_redirect_list_cycle(LuaMenuItem *item, int32_t delta) {
@@ -200,7 +200,7 @@ static void lua_redirect_checkbox_toggle(LuaMenuItem *item) {
 
 static LuaMenuItem *create_lua_menu_item_struct_ours(void *listStructOrNull, char *title) {
   if (title == (char *)0) return (LuaMenuItem *)0;
-  LuaMenuItem *element = FW_CALL(LuaMenuItem *, (int32_t), Graphics_AllocHandle, 0x2c);
+  LuaMenuItem *element = FW_CALL(LuaMenuItem *, (int32_t), pd_malloc, 0x2c);
   element->type = kSystemMenuItemPlain;
   element->childListPtr = (void *)0;
   element->dirty = 0;
@@ -212,21 +212,21 @@ static LuaMenuItem *create_lua_menu_item_struct_ours(void *listStructOrNull, cha
   element->callback = (void *)0;
   element->userdata = (void *)0;
   element->refCount = 0;
-  FW_CALL(void, (void *, char *), MenuItem_InitTitleStrings, element, title);
+  FW_CALL(void, (void *, char *), pd_setMenuItemTitle, element, title);
   if (listStructOrNull != (void *)0) {
-    FW_CALL(void, (void *, void *), DynArray_PushBack, listStructOrNull, element);
+    FW_CALL(void, (void *, void *), pd_ptrArray_add, listStructOrNull, element);
   }
   element->refCount = element->refCount + 1;
   return element;
 }
 
 int32_t lua_create_menu_item_hook(void *L, int32_t itemType) {
-  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
 
-  LuaMenuItemList *listStruct = FW_CALL(LuaMenuItemList *, (void *, uint32_t), GetMenuListStruct, L, 1);
+  LuaMenuItemList *listStruct = FW_CALL(LuaMenuItemList *, (void *, uint32_t), PCLua_menu_getPDMenuFromUserdata, L, 1);
   if (listStruct == (LuaMenuItemList *)0) {
-    FW_CALL(void, (void *), Lua_PushNil, L);
-    FW_CALL(void, (void *, char *), Lua_PushString, L, FW_PTR(char *, g_menuCapOrNotReadyError));
+    FW_CALL(void, (void *), lua_pushnil, L);
+    FW_CALL(void, (void *, char *), lua_pushstring, L, FW_PTR(char *, menuCapOrNotReadyError));
     return 2;
   }
 
@@ -234,46 +234,46 @@ int32_t lua_create_menu_item_hook(void *L, int32_t itemType) {
   int32_t overCap = listStruct->count >= itemCap;
   void *pushTarget = overCap ? (void *)0 : (void *)listStruct;
 
-  char *title = FW_CALL(char *, (void *, int32_t, void *), Lua_CheckString, L, 2, (void *)0);
+  char *title = FW_CALL(char *, (void *, int32_t, void *), luaL_checklstring, L, 2, (void *)0);
   LuaMenuItem *item;
 
   if (itemType == kSystemMenuItemCheckbox) {
     item = create_lua_menu_item_struct_ours(pushTarget, title);
     item->type = kSystemMenuItemCheckbox;
-    int32_t argType = FW_CALL(int32_t, (void *, int32_t), GetStateValue, L, 3);
+    int32_t argType = FW_CALL(int32_t, (void *, int32_t), lua_type, L, 3);
     if (argType == 1 || argType == 3) {
-      FW_CALL(void, (void *, int32_t), SetItemValueFromArg, item, 3);
+      FW_CALL(void, (void *, int32_t), PCLua_menu_readValueForMenuItem, item, 3);
     }
   } else if (itemType == kSystemMenuItemList) {
-    int32_t argType = FW_CALL(int32_t, (void *, int32_t), GetStateValue, L, 3);
+    int32_t argType = FW_CALL(int32_t, (void *, int32_t), lua_type, L, 3);
     if (argType != 5) {
-      FW_CALL(void, (void *), Lua_PushNil, L);
-      FW_CALL(void, (void *, char *), Lua_PushString, L, FW_PTR(char *, g_menuOptionsNotTableError));
+      FW_CALL(void, (void *), lua_pushnil, L);
+      FW_CALL(void, (void *, char *), lua_pushstring, L, FW_PTR(char *, menuOptionsNotTableError));
       return 2;
     }
     item = create_lua_menu_item_struct_ours(pushTarget, title);
     item->type = kSystemMenuItemList;
 
-    void *optsArr = FW_CALL(void *, (void *, int32_t), ReallocOrAlloc, (void *)0, 0xc);
+    void *optsArr = FW_CALL(void *, (void *, int32_t), pd_realloc, (void *)0, 0xc);
     item->list = (SystemMenuValueList *)optsArr;
-    FW_CALL(void, (void *, int32_t), DynArray_Init, optsArr, 4);
+    FW_CALL(void, (void *, int32_t), pd_ptrArray_init, optsArr, 4);
 
-    int32_t tableLen = FW_CALL(int32_t, (void *, int32_t), Lua_RawLen, L, 3);
+    int32_t tableLen = FW_CALL(int32_t, (void *, int32_t), luaL_len, L, 3);
     if (tableLen < 2) {
-      FW_CALL(void, (void *, char *), Lua_ThrowError, L, FW_PTR(char *, g_menuOptionsNeedsTwoEntriesError));
+      FW_CALL(void, (void *, char *), luaL_error, L, FW_PTR(char *, menuOptionsNeedsTwoEntriesError));
     }
     int32_t i;
     for (i = 1; i <= tableLen; i++) {
-      FW_CALL(void, (void *, int32_t, int32_t), Lua_RawGetI, L, 3, i);
-      char *label = FW_CALL(char *, (void *, int32_t, void *), Lua_CheckString, L, -1, (void *)0);
-      void *labelHandle = FW_CALL(void *, (char *), AllocStringHandle, label);
-      FW_CALL(void, (void *, void *), DynArray_PushBack, item->list, labelHandle);
-      FW_CALL(void, (void *, int32_t), Lua_SetTop, L, -2);
+      FW_CALL(void, (void *, int32_t, int32_t), lua_rawgeti, L, 3, i);
+      char *label = FW_CALL(char *, (void *, int32_t, void *), luaL_checklstring, L, -1, (void *)0);
+      void *labelHandle = FW_CALL(void *, (char *), pd_strdup, label);
+      FW_CALL(void, (void *, void *), pd_ptrArray_add, item->list, labelHandle);
+      FW_CALL(void, (void *, int32_t), lua_settop, L, -2);
     }
 
-    argType = FW_CALL(int32_t, (void *, int32_t), GetStateValue, L, 4);
+    argType = FW_CALL(int32_t, (void *, int32_t), lua_type, L, 4);
     if (argType == 4 || argType == 3) {
-      FW_CALL(void, (void *, int32_t), SetItemValueFromArg, item, 4);
+      FW_CALL(void, (void *, int32_t), PCLua_menu_readValueForMenuItem, item, 4);
     }
   } else {
     item = create_lua_menu_item_struct_ours(pushTarget, title);
@@ -281,8 +281,8 @@ int32_t lua_create_menu_item_hook(void *L, int32_t itemType) {
   }
 
   if (item == (LuaMenuItem *)0) {
-    FW_CALL(void, (void *), Lua_PushNil, L);
-    FW_CALL(void, (void *, char *), Lua_PushString, L, FW_PTR(char *, g_menuCapOrNotReadyError));
+    FW_CALL(void, (void *), lua_pushnil, L);
+    FW_CALL(void, (void *, char *), lua_pushstring, L, FW_PTR(char *, menuCapOrNotReadyError));
     return 2;
   }
 
@@ -290,11 +290,11 @@ int32_t lua_create_menu_item_hook(void *L, int32_t itemType) {
     lua_redirect_add(item);
   }
 
-  int32_t ref = FW_CALL(int32_t, (void *, int32_t), RefLuaArgHelper, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX));
+  int32_t ref = FW_CALL(int32_t, (void *, int32_t), luaL_ref, L, (int32_t)FW_ADDR(LUA_REGISTRYINDEX));
   item->luaCallbackRef = ref;
-  FW_CALL(void, (void *), FinalizeMenuItemMaybe, item);
-  FW_CALL(void, (void *, void *, uint32_t), PushNativeObjectAsUserdata, L, item, (uint32_t)FW_ADDR(g_menuItemUserdataTypeTag));
-  FW_CALL(void, (void *), Lua_PushNil, L);
+  FW_CALL(void, (void *), pd_retainMenuItem, item);
+  FW_CALL(void, (void *, void *, uint32_t), PCLuaUtil_newObjectUserdata, L, item, (uint32_t)FW_ADDR(menuItemUserdataTypeTag));
+  FW_CALL(void, (void *), lua_pushnil, L);
   return 2;
 }
 
@@ -314,81 +314,81 @@ static int32_t lua_redirect_remove(LuaMenuItem *item) {
 }
 
 int32_t lua_remove_menu_item_hook(void *L) {
-  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
 
-  void *list = FW_CALL(void *, (void *, uint32_t), GetMenuListStruct, L, 1);
-  LuaMenuItem *item = FW_CALL(LuaMenuItem *, (void *, uint32_t), GetItemFromArg, L, 2);
+  void *list = FW_CALL(void *, (void *, uint32_t), PCLua_menu_getPDMenuFromUserdata, L, 1);
+  LuaMenuItem *item = FW_CALL(LuaMenuItem *, (void *, uint32_t), PCLua_menu_getPDMenuItemFromUserdata, L, 2);
 
   if (lua_redirect_remove(item)) {
-    FW_CALL(void, (LuaMenuItem *), MenuItem_ReleaseRef, item);
+    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, item);
   } else {
-    FW_CALL(void, (void *, LuaMenuItem *), MenuItem_RemoveFromListAndRelease, list, item);
+    FW_CALL(void, (void *, LuaMenuItem *), pd_removeMenuItem, list, item);
   }
   return 0;
 }
 
 int32_t lua_remove_all_menu_items_hook(void *L) {
-  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
 
-  void *list = FW_CALL(void *, (void *, uint32_t), GetMenuListStruct, L, 1);
-  FW_CALL(void, (void *), MenuItem_ClearNativeList, list);
+  void *list = FW_CALL(void *, (void *, uint32_t), PCLua_menu_getPDMenuFromUserdata, L, 1);
+  FW_CALL(void, (void *), pd_removeAllMenuItems, list);
 
   uint32_t *countPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
   LuaMenuItem **items = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
   uint32_t i;
   for (i = 0; i < *countPtr; i++) {
-    FW_CALL(void, (LuaMenuItem *), MenuItem_ReleaseRef, items[i]);
+    FW_CALL(void, (LuaMenuItem *), pd_releaseMenuItem, items[i]);
   }
   *countPtr = 0;
   return 0;
 }
 
 int32_t lua_get_menu_items_hook(void *L) {
-  lua_redirect_sync_game(FW_CALL(char *, (void), GetRunningGameBundleId));
+  lua_redirect_sync_game(FW_CALL(char *, (void), pd_getCurrentBundleID));
 
-  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void *, uint32_t), GetMenuListStruct, L, 1);
+  LuaMenuItemList *list = FW_CALL(LuaMenuItemList *, (void *, uint32_t), PCLua_menu_getPDMenuFromUserdata, L, 1);
   uint32_t *redirectCountPtr = FW_RAM_PTR(uint32_t *, luaRedirectItemsCount, 4);
   LuaMenuItem **redirectItems = FW_RAM_PTR(LuaMenuItem **, luaRedirectItemsList, 64);
   uint32_t nativeCount = list->count;
   uint32_t redirectCount = *redirectCountPtr;
 
-  FW_CALL(void, (void *, uint32_t), BuildTableIterCtx, L, nativeCount + redirectCount);
+  FW_CALL(void, (void *, uint32_t), lua_createtable, L, nativeCount + redirectCount);
 
   uint32_t i;
   for (i = 0; i < nativeCount; i++) {
     LuaMenuItem *item = list->items[i];
-    FW_CALL(void, (LuaMenuItem *), FinalizeMenuItemMaybe, item);
-    FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PushNativeObjectAsUserdata, L, item, (uint32_t)FW_ADDR(g_menuItemUserdataTypeTag));
-    FW_CALL(void, (void *, int32_t, uint32_t), TableInsertAtIndex, L, -2, i + 1);
+    FW_CALL(void, (LuaMenuItem *), pd_retainMenuItem, item);
+    FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PCLuaUtil_newObjectUserdata, L, item, (uint32_t)FW_ADDR(menuItemUserdataTypeTag));
+    FW_CALL(void, (void *, int32_t, uint32_t), lua_seti, L, -2, i + 1);
   }
   for (i = 0; i < redirectCount; i++) {
     LuaMenuItem *item = redirectItems[i];
-    FW_CALL(void, (LuaMenuItem *), FinalizeMenuItemMaybe, item);
-    FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PushNativeObjectAsUserdata, L, item, (uint32_t)FW_ADDR(g_menuItemUserdataTypeTag));
-    FW_CALL(void, (void *, int32_t, uint32_t), TableInsertAtIndex, L, -2, nativeCount + i + 1);
+    FW_CALL(void, (LuaMenuItem *), pd_retainMenuItem, item);
+    FW_CALL(void, (void *, LuaMenuItem *, uint32_t), PCLuaUtil_newObjectUserdata, L, item, (uint32_t)FW_ADDR(menuItemUserdataTypeTag));
+    FW_CALL(void, (void *, int32_t, uint32_t), lua_seti, L, -2, nativeCount + i + 1);
   }
   return 1;
 }
 
 static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customBgHandle) {
   uint32_t pattern[4]; // LCDPattern-shaped scratch buffer (16 bytes)
-  uint32_t rect1Handle = *FW_PTR(uint32_t *, g_transitionRectHandle1);
-  uint32_t rect2Handle = *FW_PTR(uint32_t *, g_transitionRectHandle2);
-  float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
-  uint8_t slidePhase = *FW_PTR(uint8_t *, g_menuSlidePosition);
+  uint32_t rect1Handle = *FW_PTR(uint32_t *, transitionRectHandle1);
+  uint32_t rect2Handle = *FW_PTR(uint32_t *, transitionRectHandle2);
+  float liveDimIntensity = *FW_PTR(float *, menuDimIntensity);
+  uint8_t slidePhase = *FW_PTR(uint8_t *, menuSlidePosition);
   float patternPhase = 1.0f - 2.0f * liveDimIntensity;
 
-  FW_CALL(void, (uint32_t *, uint32_t, uint32_t), Graphics_FillBitmapPattern, pattern, rect1Handle, 1);
-  FW_CALL(void, (uint32_t *, uint32_t, uint32_t), Graphics_FillBitmapPattern, pattern, rect2Handle, 0);
+  FW_CALL(void, (uint32_t *, uint32_t, uint32_t), LCDBitmap_clear, pattern, rect1Handle, 1);
+  FW_CALL(void, (uint32_t *, uint32_t, uint32_t), LCDBitmap_clear, pattern, rect2Handle, 0);
 
-  void *patternBitmap = FW_CALL(void *, (uint32_t, int32_t, int32_t, int32_t, float), Graphics_GetPatternBitmap, rect2Handle, 7, 0, 0, patternPhase);
+  void *patternBitmap = FW_CALL(void *, (uint32_t, int32_t, int32_t, int32_t, float), LCDBitmap_fadeImage, rect2Handle, 7, 0, 0, patternPhase);
   if (patternBitmap != (void *)0) {
     int32_t tile;
-    FW_CALL(void, (void *, uint32_t, uint32_t, int32_t *), Graphics_ExtractBitmapTile, patternBitmap, slidePhase & 7, 0, &tile);
+    FW_CALL(void, (void *, uint32_t, uint32_t, int32_t *), LCDBitmap_getPattern, patternBitmap, slidePhase & 7, 0, &tile);
     FW_CALL(
       void,
       (uint32_t *, uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t *, int32_t, int32_t, int32_t, int32_t),
-      Graphics_FillRectClipped,
+      LCDBitmap_fillRect,
       pattern,
       rect1Handle,
       0,
@@ -402,14 +402,14 @@ static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customB
       0,
       240
     );
-    FW_CALL(void, (void *), Graphics_FreeBitmap, patternBitmap);
+    FW_CALL(void, (void *), lcdbitmap_freeLCDBitmap, patternBitmap);
   }
 
   *(uint32_t *)((uint8_t *)ctx + 0x44) = rect1Handle;
   FW_CALL(
     void,
     (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-    Graphics_DrawBitmap_WithOffsetAndContext,
+    LCD_drawBitmap,
     ctx,
     customBgHandle,
     -(int32_t)slidePhase,
@@ -422,44 +422,44 @@ static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customB
 }
 
 void menu_render_frame(void) {
-  uint8_t screenshotFlashActive = *FW_PTR(uint8_t *, g_screenshotFlashActive);
+  uint8_t screenshotFlashActive = *FW_PTR(uint8_t *, screenshotFlashActive);
   if (screenshotFlashActive != 0) {
-    FW_CALL(void, (uint32_t), SystemMenu_RenderFrame, kButtonMenu);
+    FW_CALL(void, (uint32_t), menu_do_update, kButtonMenu);
     return;
   }
 
-  int32_t checkFailed = FW_CALL(int32_t, (uint32_t), SystemMenu_CheckPrereq, kButtonMenu);
-  uint8_t *closeFlag = FW_PTR(uint8_t *, g_menuCloseFlag);
-  int32_t bHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonB);
+  int32_t checkFailed = FW_CALL(int32_t, (uint32_t), menu_buttonClicked, kButtonMenu);
+  uint8_t *closeFlag = FW_PTR(uint8_t *, menuCloseFlag);
+  int32_t bHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonB);
 
   if (checkFailed != 0 || *closeFlag != 0 || bHeld != 0) {
-    FW_CALL(void, (void), StopIconAnimation);
-    FW_CALL(void, (uint32_t), SystemMenu_StartCloseTransition, 1);
+    FW_CALL(void, (void), menu_cancelVolumeKeyTimer);
+    FW_CALL(void, (uint32_t), pd_exitMenu, 1);
     *closeFlag = 0;
     return;
   }
 
-  FillRectFn fillRect = FW_PTR(FillRectFn, Graphics_FillRect_WithOffsetAndContext);
-  DimOverlayFn dimOverlay = FW_PTR(DimOverlayFn, SystemMenu_DimOverlay);
+  FillRectFn fillRect = FW_PTR(FillRectFn, LCD_fillRect);
+  DimOverlayFn dimOverlay = FW_PTR(DimOverlayFn, menu_fillRectWithDitheredGray);
 
-  void *ctx = FW_CALL(void *, (void), Graphics_GetCurrentContext);
-  int8_t transitionPhase = *FW_PTR(int8_t *, g_menuTransitionPhase);
+  void *ctx = FW_CALL(void *, (void), LCD_currentFrameBuffer);
+  int8_t transitionPhase = *FW_PTR(int8_t *, menuTransitionPhase);
 
   MenuExtItem *extItems = FW_PTR(MenuExtItem *, g_menuExtItemsList);
   uint32_t extCount = *FW_PTR(uint32_t *, g_menuExtItemsCount);
   if (extCount > MAX_MENU_EXT_ITEMS) extCount = MAX_MENU_EXT_ITEMS;
 
-  uint8_t *menuItemCountPtr = FW_PTR(uint8_t *, g_menuItemCount);
+  uint8_t *menuItemCountPtr = FW_PTR(uint8_t *, menuItemCount);
   uint8_t stockRowCount = *menuItemCountPtr;
 
-  uint8_t realItemCount = *FW_PTR(uint8_t *, g_iconDynamicBoundary);
+  uint8_t realItemCount = *FW_PTR(uint8_t *, iconDynamicBoundary);
   if (realItemCount > 6) realItemCount = 6;
 
-  char **labelPtrs = FW_PTR(char **, g_menuItemLabelPtrs);
-  void *listDescriptor = *FW_PTR(void **, g_menuItemListPtr);
+  char **labelPtrs = FW_PTR(char **, menuItemLabelPtrs);
+  void *listDescriptor = *FW_PTR(void **, menuItemListPtr);
   SystemMenuItem **itemsArray = (listDescriptor != (void *)0) ? *(SystemMenuItem ***)listDescriptor : (SystemMenuItem **)0;
 
-  char *runningBundleId = FW_CALL(char *, (void), GetRunningGameBundleId);
+  char *runningBundleId = FW_CALL(char *, (void), pd_getCurrentBundleID);
   int32_t isLauncher = (runningBundleId != (char *)0) && label_equals(runningBundleId, "com.panic.launcher");
   lua_redirect_sync_game(runningBundleId);
 
@@ -531,7 +531,7 @@ void menu_render_frame(void) {
 
   // selection / input handling
   {
-    uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, g_menuHighlightedIndex);
+    uint8_t *highlightedIndexPtr = FW_PTR(uint8_t *, menuHighlightedIndex);
 
     if (transitionPhase == 1) {
       *highlightedIndexPtr = gameItemCount;
@@ -542,13 +542,13 @@ void menu_render_frame(void) {
       }
       *FW_RAM_PTR(uint8_t *, menuScrollOffset, 1) = initialScroll;
     } else if (transitionPhase == 0) {
-      int32_t upPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonUp);
+      int32_t upPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonUp);
       if (upPressed != 0) {
-        FW_CALL(void, (void), SystemMenu_DecrementCounter);
+        FW_CALL(void, (void), menu_selectPreviousMenuItem);
       } else {
-        int32_t downPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonDown);
+        int32_t downPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonDown);
         if (downPressed != 0) {
-          FW_CALL(void, (void), SystemMenu_IncrementCounterClamped);
+          FW_CALL(void, (void), menu_selectNextMenuItem);
         }
       }
 
@@ -562,8 +562,8 @@ void menu_render_frame(void) {
       if (isVolumeRow) {
         const int32_t holdFramesToJump = 20;
         const uint8_t holdJumpedSentinel = 0xFF;
-        int32_t leftHeldNow = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
-        int32_t rightHeldNow = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+        int32_t leftHeldNow = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonLeft);
+        int32_t rightHeldNow = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonRight);
         if (leftHeldNow != 0 || rightHeldNow != 0) {
           int32_t counter = (int32_t)*leftPendingFlag;
           if (counter == 0) {
@@ -581,106 +581,106 @@ void menu_render_frame(void) {
           *leftPendingFlag = 0;
         }
       } else if (highlightedIndex < realItemCount) {
-        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
+        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonLeft);
         if (leftPressed != 0) {
           *leftPendingFlag = 1;
         } else {
-          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonRight);
+          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonRight);
           if (rightPressed != 0) {
             *rightPendingFlag = 1;
           }
         }
 
         if (*leftPendingFlag != 0) {
-          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonLeft);
           if (leftHeld == 0) {
             *leftPendingFlag = 0;
-            FW_CALL(void, (int32_t), MenuItem_AdjustValue, -1);
+            FW_CALL(void, (int32_t), menu_leftRightOffsetAction, -1);
           }
         }
         if (*rightPendingFlag != 0) {
-          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonRight);
           if (rightHeld == 0) {
             *rightPendingFlag = 0;
-            FW_CALL(void, (int32_t), MenuItem_AdjustValue, 1);
+            FW_CALL(void, (int32_t), menu_leftRightOffsetAction, 1);
           }
         }
       } else if (virtualRows[highlightedIndex].kind == kVirtualRowExt) {
         MenuExtItem *adjustedItem = virtualRows[highlightedIndex].extItem;
 
-        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
+        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonLeft);
         if (leftPressed != 0) {
           *leftPendingFlag = 1;
         } else {
-          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonRight);
+          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonRight);
           if (rightPressed != 0) {
             *rightPendingFlag = 1;
           }
         }
 
         if (*leftPendingFlag != 0) {
-          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonLeft);
           if (leftHeld == 0) {
             *leftPendingFlag = 0;
             if (adjustedItem->type == (uint32_t)kMenuExtItemList) {
               menu_ext_list_cycle(adjustedItem, -1);
-              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 1, 0, 0, 0);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 1, 0, 0, 0);
             }
           }
         }
         if (*rightPendingFlag != 0) {
-          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonRight);
           if (rightHeld == 0) {
             *rightPendingFlag = 0;
             if (adjustedItem->type == (uint32_t)kMenuExtItemList) {
               menu_ext_list_cycle(adjustedItem, 1);
-              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 0, 0, 0, 0);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 0, 0, 0, 0);
             }
           }
         }
       } else if (virtualRows[highlightedIndex].kind == kVirtualRowLuaRedirect) {
         LuaMenuItem *adjustedItem = virtualRows[highlightedIndex].luaItem;
 
-        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonLeft);
+        int32_t leftPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonLeft);
         if (leftPressed != 0) {
           *leftPendingFlag = 1;
         } else {
-          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonRight);
+          int32_t rightPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonRight);
           if (rightPressed != 0) {
             *rightPendingFlag = 1;
           }
         }
 
         if (*leftPendingFlag != 0) {
-          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonLeft);
+          int32_t leftHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonLeft);
           if (leftHeld == 0) {
             *leftPendingFlag = 0;
             if (adjustedItem->type == kSystemMenuItemList) {
               lua_redirect_list_cycle(adjustedItem, -1);
-              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 1, 0, 0, 0);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 1, 0, 0, 0);
             }
           }
         }
         if (*rightPendingFlag != 0) {
-          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonRight);
+          int32_t rightHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonRight);
           if (rightHeld == 0) {
             *rightPendingFlag = 0;
             if (adjustedItem->type == kSystemMenuItemList) {
               lua_redirect_list_cycle(adjustedItem, 1);
-              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 0, 0, 0, 0);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 0, 0, 0, 0);
             }
           }
         }
       }
 
-      int32_t aPressed = FW_CALL(int32_t, (uint32_t), ButtonEdge_Query, kButtonA);
+      int32_t aPressed = FW_CALL(int32_t, (uint32_t), gamepad_buttonWasPushed, kButtonA);
       uint8_t *confirmPendingFlag = FW_RAM_PTR(uint8_t *, confirmPendingFlag, 1);
-      uint8_t *navGate = FW_PTR(uint8_t *, g_iconRowNavGate);
+      uint8_t *navGate = FW_PTR(uint8_t *, iconRowNavGate);
       if (aPressed != 0) {
         *confirmPendingFlag = 1;
       }
       if (*confirmPendingFlag != 0) {
-        int32_t aHeld = FW_CALL(int32_t, (uint32_t), IsButtonHeld, kButtonA);
+        int32_t aHeld = FW_CALL(int32_t, (uint32_t), gamepad_buttonIsDown, kButtonA);
         *navGate = (aHeld != 0) ? 1 : 0;
         if (aHeld == 0) {
           *confirmPendingFlag = 0;
@@ -688,15 +688,15 @@ void menu_render_frame(void) {
             MenuExtItem *confirmedItem = virtualRows[highlightedIndex].extItem;
             if (confirmedItem->type == (uint32_t)kMenuExtItemList) {
               menu_ext_list_cycle(confirmedItem, 1);
-              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 2, 0, 0, 0);
             } else if (confirmedItem->type == (uint32_t)kMenuExtItemCheckbox) {
               menu_ext_checkbox_toggle(confirmedItem);
-              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+              FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 2, 0, 0, 0);
             } else {
               ConfirmHandlerFn confirmFn = confirmedItem->onConfirm;
               if (confirmFn != (ConfirmHandlerFn)0) {
                 confirmFn();
-                FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+                FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 2, 0, 0, 0);
               }
             }
           } else if (virtualRows[highlightedIndex].kind == kVirtualRowLuaRedirect) {
@@ -709,9 +709,9 @@ void menu_render_frame(void) {
               invoke_lua_redirect_item_callback(confirmedItem);
               *closeFlag = 1;
             }
-            FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), PlayUiSoundEffect, 2, 0, 0, 0);
+            FW_CALL(void, (uint32_t, uint32_t, uint32_t, int32_t), pd_playSystemSound, 2, 0, 0, 0);
           } else {
-            uint32_t *dispatchTable = FW_PTR(uint32_t *, g_confirmDispatchTable);
+            uint32_t *dispatchTable = FW_PTR(uint32_t *, confirmDispatchTable);
             uint32_t handlerAddr = dispatchTable[virtualRows[highlightedIndex].nativeIndex];
             if (handlerAddr != 0) {
               ConfirmHandlerFn handler = (ConfirmHandlerFn)handlerAddr;
@@ -726,21 +726,21 @@ void menu_render_frame(void) {
   }
 
   if (transitionPhase != 2) {
-    float *crankAccumPtr = FW_PTR(float *, g_crankScrollAccumulator);
-    float crankDelta = FW_CALL(float, (void), GetCrankAngleDelta);
+    float *crankAccumPtr = FW_PTR(float *, crankScrollAccumulator);
+    float crankDelta = FW_CALL(float, (void), pd_getCrankChange);
     float crankAccum = *crankAccumPtr + crankDelta;
     if (crankAccum > 36.0f) {
       crankAccum = 0.0f;
-      FW_CALL(void, (void), SystemMenu_IncrementCounterClamped);
+      FW_CALL(void, (void), menu_selectNextMenuItem);
     } else if (crankAccum < -36.0f) {
       crankAccum = 0.0f;
-      FW_CALL(void, (void), SystemMenu_DecrementCounter);
+      FW_CALL(void, (void), menu_selectPreviousMenuItem);
     }
     *crankAccumPtr = crankAccum;
   }
 
   {
-    int8_t *bounceCounterPtr = FW_PTR(int8_t *, g_navAutoRepeatDebounce);
+    int8_t *bounceCounterPtr = FW_PTR(int8_t *, navAutoRepeatDebounce);
     int8_t bounceCounter = *bounceCounterPtr;
     if (bounceCounter > 0) {
       *bounceCounterPtr = bounceCounter - 1;
@@ -753,7 +753,7 @@ void menu_render_frame(void) {
     const int32_t statusCheckIntervalFrames = 20;
     uint8_t *statusCheckCounter = FW_RAM_PTR(uint8_t *, statusCheckCounter, 1);
     if (*statusCheckCounter == 0) {
-      FW_CALL(void, (void), SystemMenu_PeriodicStatusCheck);
+      FW_CALL(void, (void), menu_updateBatteryChargingStatus);
       *statusCheckCounter = (uint8_t)statusCheckIntervalFrames;
     } else {
       *statusCheckCounter = (uint8_t)(*statusCheckCounter - 1);
@@ -762,7 +762,7 @@ void menu_render_frame(void) {
 
   uint8_t *scrollOffsetPtr = FW_RAM_PTR(uint8_t *, menuScrollOffset, 1);
   {
-    uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
+    uint8_t highlightedIndex = *FW_PTR(uint8_t *, menuHighlightedIndex);
     uint8_t scrollOffset = *scrollOffsetPtr;
     if (highlightedIndex < scrollOffset) {
       scrollOffset = highlightedIndex;
@@ -775,24 +775,24 @@ void menu_render_frame(void) {
     *scrollOffsetPtr = scrollOffset;
   }
 
-  int16_t panelXBase = *FW_PTR(int16_t *, g_menuPanelXBase);
-  uint8_t *bgDescriptor = FW_PTR(uint8_t *, g_menuBgPanelDescriptor);
+  int16_t panelXBase = *FW_PTR(int16_t *, menuPanelXBase);
+  uint8_t *bgDescriptor = FW_PTR(uint8_t *, menuBgPanelDescriptor);
   uint32_t bgBitmapHandle = *(uint32_t *)(bgDescriptor + 0x38);
-  int16_t iconRowSlide = *FW_PTR(int16_t *, g_iconRowSlidePosition);
+  int16_t iconRowSlide = *FW_PTR(int16_t *, iconRowSlidePosition);
 
-  FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, bgBitmapHandle, 0, 0, 0, 0, 0);
+  FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, ctx, bgBitmapHandle, 0, 0, 0, 0, 0);
 
   const int32_t borderWidth = 2;
-  uint32_t customMenuBgHandle = *FW_PTR(uint32_t *, g_menuSecondaryBgBitmap);
+  uint32_t customMenuBgHandle = *FW_PTR(uint32_t *, menuSecondaryBgBitmap);
   if (transitionPhase == 0) {
     if (customMenuBgHandle == 0) {
       dimOverlay(ctx, 200, 0.5f);
     } else {
-      uint8_t customBgSlidePos = *FW_PTR(uint8_t *, g_menuSecondaryBgSlidePos);
+      uint8_t customBgSlidePos = *FW_PTR(uint8_t *, menuSecondaryBgSlidePos);
       FW_CALL(
         void,
         (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-        Graphics_DrawBitmap_WithOffsetAndContext,
+        LCD_drawBitmap,
         ctx,
         customMenuBgHandle,
         -(int32_t)customBgSlidePos,
@@ -807,7 +807,7 @@ void menu_render_frame(void) {
     fillRect(ctx, 200, 0, borderWidth, 240, kColorBlack);
   } else {
     if (customMenuBgHandle == 0) {
-      float liveDimIntensity = *FW_PTR(float *, g_menuDimIntensity);
+      float liveDimIntensity = *FW_PTR(float *, menuDimIntensity);
       dimOverlay(ctx, 400, liveDimIntensity);
     } else {
       draw_custom_menu_image_during_transition(ctx, customMenuBgHandle);
@@ -836,7 +836,7 @@ void menu_render_frame(void) {
     FW_CALL(
       void,
       (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule),
-      Graphics_DrawPolygon_WithOffsetAndContext,
+      LCD_fillPolygon,
       ctx,
       4,
       borderQuad,
@@ -844,26 +844,26 @@ void menu_render_frame(void) {
       kPolygonFillNonZero
     );
 
-    FW_CALL(void, (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule), Graphics_DrawPolygon_WithOffsetAndContext, ctx, 4, quad, kColorWhite, kPolygonFillNonZero);
+    FW_CALL(void, (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule), LCD_fillPolygon, ctx, 4, quad, kColorWhite, kPolygonFillNonZero);
   }
 
-  uint8_t iconRowFlags = *FW_PTR(uint8_t *, g_menuIconRowFlags);
+  uint8_t iconRowFlags = *FW_PTR(uint8_t *, menuIconRowFlags);
 
   // menu items
   if ((iconRowFlags & 0x22) != 0) {
-    DrawTextFn drawText = FW_PTR(DrawTextFn, Graphics_DrawText);
-    StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
-    SetClipRectFn setClipRect = FW_PTR(SetClipRectFn, Graphics_SetClipRectClamped);
+    DrawTextFn drawText = FW_PTR(DrawTextFn, LCD_drawText);
+    StrLenFn strLen = FW_PTR(StrLenFn, strlen);
+    SetClipRectFn setClipRect = FW_PTR(SetClipRectFn, LCD_setClipRect);
 
-    void *activeFont = FW_CALL(void *, (void *), GetActiveIconImageOrDefault, ctx);
-    void *listValueFont = FW_CALL(void *, (void), GetActiveIconContextOrDefault);
-    void *defaultListFont = *FW_PTR(void **, g_menuDefaultListFont);
-    void *checkedIcon = *FW_PTR(void **, g_checkmarkIconChecked);
-    void *uncheckedIcon = *FW_PTR(void **, g_checkmarkIconUnchecked);
+    void *activeFont = FW_CALL(void *, (void *), systemassets_getCustomMenuTitleFont, ctx);
+    void *listValueFont = FW_CALL(void *, (void), systemassets_getCustomMenuMessageFont);
+    void *defaultListFont = *FW_PTR(void **, menuDefaultListFont);
+    void *checkedIcon = *FW_PTR(void **, checkmarkIconChecked);
+    void *uncheckedIcon = *FW_PTR(void **, checkmarkIconUnchecked);
 
     VolumeBarAnimState volumeBarAnim = advance_volume_bar_anim(transitionPhase == 1);
 
-    uint8_t highlightedIndex = *FW_PTR(uint8_t *, g_menuHighlightedIndex);
+    uint8_t highlightedIndex = *FW_PTR(uint8_t *, menuHighlightedIndex);
 
     const int32_t itemPadding = 10;
     const int32_t itemWidth = 190;
@@ -871,8 +871,8 @@ void menu_render_frame(void) {
     const int32_t bmWidth = 400;
     const int32_t bmHeight = 240;
     const int32_t bmRowBytes = (bmWidth + 7) / 8;
-    uint32_t contentBitmap = FW_CALL(uint32_t, (int32_t, int32_t, int32_t), Graphics_NewBitmap, bmWidth, bmHeight, 1);
-    uint32_t maskBitmap = FW_CALL(uint32_t, (int32_t, int32_t, int32_t), Graphics_NewBitmap, bmWidth, bmHeight, 0);
+    uint32_t contentBitmap = FW_CALL(uint32_t, (int32_t, int32_t, int32_t), lcdbitmap_emptyLCDBitmap, bmWidth, bmHeight, 1);
+    uint32_t maskBitmap = FW_CALL(uint32_t, (int32_t, int32_t, int32_t), lcdbitmap_emptyLCDBitmap, bmWidth, bmHeight, 0);
 
     if (contentBitmap != 0 && maskBitmap != 0) {
       uint32_t fakeCtx[20];
@@ -905,7 +905,7 @@ void menu_render_frame(void) {
         FW_CALL(
           void,
           (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule),
-          Graphics_DrawPolygon_WithOffsetAndContext,
+          LCD_fillPolygon,
           maskCtx,
           4,
           maskQuad,
@@ -915,7 +915,7 @@ void menu_render_frame(void) {
       }
 
       uint8_t scrollOffset = *scrollOffsetPtr;
-      int32_t scrollPixelBase = FW_CALL(int32_t, (int32_t), SystemMenu_IndexToY, (int32_t)scrollOffset) - FW_CALL(int32_t, (int32_t), SystemMenu_IndexToY, 0);
+      int32_t scrollPixelBase = FW_CALL(int32_t, (int32_t), menu_selectionTopForRow, (int32_t)scrollOffset) - FW_CALL(int32_t, (int32_t), menu_selectionTopForRow, 0);
 
       int32_t drawEnd = (int32_t)scrollOffset + MENU_VISIBLE_ROWS;
       if (drawEnd > (int32_t)totalRowCount) drawEnd = (int32_t)totalRowCount;
@@ -986,7 +986,7 @@ void menu_render_frame(void) {
           currentValueWidth = FW_CALL(
             int32_t,
             (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
-            Graphics_GetTextWidth,
+            LCD_getTextSize,
             listValueFont,
             currentValueLabel,
             currentValueLen,
@@ -1011,7 +1011,7 @@ void menu_render_frame(void) {
             labelMaxWidth = 150;
           }
           int32_t fullWidth =
-            FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, font, label, labelLen, kUTF8Encoding, 0, 0, (void *)0);
+            FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), LCD_getTextSize, font, label, labelLen, kUTF8Encoding, 0, 0, (void *)0);
           int32_t drawLen = labelLen;
           if (fullWidth > labelMaxWidth) {
             int32_t lo = 0;
@@ -1019,7 +1019,7 @@ void menu_render_frame(void) {
             while (lo < hi) {
               int32_t mid = (lo + hi + 1) / 2;
               int32_t w =
-                FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), Graphics_GetTextWidth, font, label, mid, kUTF8Encoding, 0, 0, (void *)0);
+                FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), LCD_getTextSize, font, label, mid, kUTF8Encoding, 0, 0, (void *)0);
               if (w <= labelMaxWidth) lo = mid;
               else hi = mid - 1;
             }
@@ -1036,7 +1036,7 @@ void menu_render_frame(void) {
             FW_CALL(
               void,
               (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-              Graphics_DrawBitmap_WithOffsetAndContext,
+              LCD_drawBitmap,
               fakeCtx,
               (uint32_t)icon,
               itemX + 154,
@@ -1059,7 +1059,7 @@ void menu_render_frame(void) {
             FW_CALL(
               void,
               (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-              Graphics_DrawBitmap_WithOffsetAndContext,
+              LCD_drawBitmap,
               fakeCtx,
               (uint32_t)icon,
               itemX + 154,
@@ -1082,7 +1082,7 @@ void menu_render_frame(void) {
             FW_CALL(
               void,
               (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-              Graphics_DrawBitmap_WithOffsetAndContext,
+              LCD_drawBitmap,
               fakeCtx,
               (uint32_t)icon,
               itemX + 154,
@@ -1139,9 +1139,9 @@ void menu_render_frame(void) {
           int32_t selY;
           int32_t selH;
 
-          int8_t slidePhase = *FW_PTR(int8_t *, g_menuSlidePhase);
+          int8_t slidePhase = *FW_PTR(int8_t *, menuSlidePhase);
           if (slidePhase == 2) {
-            int8_t bounceCounter = *FW_PTR(int8_t *, g_navAutoRepeatDebounce);
+            int8_t bounceCounter = *FW_PTR(int8_t *, navAutoRepeatDebounce);
             selY = itemY - 1;
             if (bounceCounter < 2) {
               if (bounceCounter < -1) {
@@ -1155,7 +1155,7 @@ void menu_render_frame(void) {
               selY -= 3;
             }
           } else {
-            int16_t slideY = (int16_t)(*FW_PTR(int16_t *, g_menuSlideY) - scrollPixelBase);
+            int16_t slideY = (int16_t)(*FW_PTR(int16_t *, menuSlideY) - scrollPixelBase);
             selH = 34;
             selY = slideY + 1;
             if (slidePhase != 1) {
@@ -1163,7 +1163,7 @@ void menu_render_frame(void) {
             }
           }
 
-          FW_CALL(void, (void *, int32_t, int32_t, int32_t), SystemMenu_DrawSelectionHighlight, fakeCtx, selX, selY, selH);
+          FW_CALL(void, (void *, int32_t, int32_t, int32_t), menu_drawSelectionRect, fakeCtx, selX, selY, selH);
         }
 
         int32_t rowAdvance = 31;
@@ -1206,29 +1206,29 @@ void menu_render_frame(void) {
       uint8_t *contentFlags = (uint8_t *)(contentBitmap + 0xe);
       *contentFlags = *contentFlags | 0x1;
 
-      FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), Graphics_DrawBitmap_WithOffsetAndContext, ctx, contentBitmap, 0, 0, 0, 0, 0);
+      FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, ctx, contentBitmap, 0, 0, 0, 0, 0);
     }
 
     if (maskBitmap != 0) {
-      FW_CALL(void, (uint32_t), Graphics_FreeBitmap, maskBitmap);
+      FW_CALL(void, (uint32_t), lcdbitmap_freeLCDBitmap, maskBitmap);
     }
     if (contentBitmap != 0) {
-      FW_CALL(void, (uint32_t), Graphics_FreeBitmap, contentBitmap);
+      FW_CALL(void, (uint32_t), lcdbitmap_freeLCDBitmap, contentBitmap);
     }
   }
 
   {
     // clock
     if ((iconRowFlags & 0x24) != 0) {
-      DrawTextFn drawText = FW_PTR(DrawTextFn, Graphics_DrawText);
-      StrLenFn strLen = FW_PTR(StrLenFn, StrLen);
-      FormatStringBufferFn formatStringBuffer = FW_PTR(FormatStringBufferFn, FormatStringBuffer);
+      DrawTextFn drawText = FW_PTR(DrawTextFn, LCD_drawText);
+      StrLenFn strLen = FW_PTR(StrLenFn, strlen);
+      FormatStringBufferFn formatStringBuffer = FW_PTR(FormatStringBufferFn, snprintf);
 
       int32_t clockX = (int32_t)iconRowSlide + 14;
       fillRect(ctx, clockX, 215, 58, 20, kColorWhite);
 
       uint8_t timeBuf[24];
-      FW_CALL(void, (void *), SystemMenu_GetTime, timeBuf);
+      FW_CALL(void, (void *), GetTime, timeBuf);
       uint8_t hour = timeBuf[5];
       uint8_t minute = timeBuf[6];
       uint8_t second = timeBuf[7];
@@ -1239,26 +1239,26 @@ void menu_render_frame(void) {
       if (hour12 == 0) hour12 = 12;
 
       char textBuf[8];
-      void *font = *FW_PTR(void **, g_statusBarFontHandle);
-      void *hourFmt = FW_PTR(void *, g_hourFormatStr);
+      void *font = *FW_PTR(void **, statusBarFontHandle);
+      void *hourFmt = FW_PTR(void *, hourFormatStr);
       formatStringBuffer(textBuf, 8, hourFmt, hour12);
       int32_t hourLen = strLen(textBuf);
       int32_t hourWidth = drawText(ctx, font, textBuf, hourLen, kASCIIEncoding, clockX, 215, 0, 1, 0, kWrapClip);
 
       if (colonBlinkOn) {
-        void *colonStr = FW_PTR(void *, g_colonStr);
-        FW_CALL(void, (void *, void *), StrCopy, textBuf, colonStr);
+        void *colonStr = FW_PTR(void *, colonStr);
+        FW_CALL(void, (void *, void *), strcpy, textBuf, colonStr);
         int32_t colonLen = strLen(textBuf);
         int32_t colonX = clockX + hourWidth + 3;
-        font = *FW_PTR(void **, g_statusBarFontHandle);
+        font = *FW_PTR(void **, statusBarFontHandle);
         drawText(ctx, font, textBuf, colonLen, kASCIIEncoding, colonX, 215, 0, 1, 0, kWrapClip);
       }
 
-      void *minFmt = FW_PTR(void *, g_minuteFormatStr);
+      void *minFmt = FW_PTR(void *, minuteFormatStr);
       formatStringBuffer(textBuf, 8, minFmt, (int32_t)minute);
       int32_t minLen = strLen(textBuf);
       int32_t minX = clockX + hourWidth + 8;
-      font = *FW_PTR(void **, g_statusBarFontHandle);
+      font = *FW_PTR(void **, statusBarFontHandle);
       drawText(ctx, font, textBuf, minLen, kASCIIEncoding, minX, 215, 0, 1, 0, kWrapClip);
     }
 
@@ -1267,16 +1267,16 @@ void menu_render_frame(void) {
       int32_t batteryBgX = (int32_t)iconRowSlide + 77;
       fillRect(ctx, batteryBgX, 215, 125, 25, kColorWhite);
 
-      uint32_t batteryIconValue = *FW_PTR(uint32_t *, g_batteryIconHandle);
-      float batteryRawPercent = FW_CALL(float, (void), SystemMenu_GetBatteryPercent);
+      uint32_t batteryIconValue = *FW_PTR(uint32_t *, batteryIconHandle);
+      float batteryRawPercent = FW_CALL(float, (void), GetBatteryPercent);
       float batteryPct = batteryRawPercent / 100.0f;
-      int32_t batteryScrollIdle = (int32_t)*FW_PTR(uint32_t *, g_batteryScrollIdle);
+      int32_t batteryScrollIdle = (int32_t)*FW_PTR(uint32_t *, batteryScrollIdle);
       int32_t batteryIconX = (int32_t)iconRowSlide + 202;
 
       FW_CALL(
         void,
         (void *, int32_t, int32_t, int32_t, float, uint32_t, int32_t),
-        SystemMenu_DrawScrollingIconLabel,
+        menu_drawBatteryIcon,
         ctx,
         batteryIconX,
         217,

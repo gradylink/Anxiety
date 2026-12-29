@@ -2,6 +2,7 @@
 #include "anxiety/firmware_image.hpp"
 #include "anxiety/patch_container.hpp"
 #include "anxiety/patch_vm.hpp"
+#include "anxiety/symbol_db.hpp"
 #include "pdos_zip.hpp"
 
 #include <toml++/toml.hpp>
@@ -621,6 +622,7 @@ Usage:
   anxiety inspect <firmware.bin>
   anxiety apply   <firmware.bin> <patch.anxp> -o <out.bin>
                   [--base-va 0xADDR] [--header-size 0xN] [--free-space START:END]
+                  [--symbols <symbols.db>]
   anxiety pack    <manifest.lua> -o <out.anxp> [--blob name=path ...]
   anxiety unpack  <patch.anxp> -o <dir>
   anxiety decrypt <firmware.enc> -o <out.bin> --pdkey <path> --unlock-key <value>
@@ -657,7 +659,7 @@ Usage:
                   other entry is copied over untouched (default entry: pdfw).
   anxiety patch-pdos <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value>
                   [--entry NAME] [--base-va 0xADDR] [--header-size 0xN] [--free-space START:END]
-                  [--set-version VALUE] [--version-entry NAME]
+                  [--set-version VALUE] [--version-entry NAME] [--symbols <symbols.db>]
                   Extracts pdfw from in.pdos, decrypts it, applies patch.anxp,
                   re-encrypts, and writes a new .pdos with everything else
                   copied over untouched. --set-version also overwrites the
@@ -687,6 +689,7 @@ int cmdApply(std::vector<std::string> args) {
   std::optional<std::string> baseVaStr = takeFlag(args, "--base-va");
   std::optional<std::string> headerSizeStr = takeFlag(args, "--header-size");
   std::optional<std::string> freeSpaceStr = takeFlag(args, "--free-space");
+  std::optional<std::string> symbolsDbPath = takeFlag(args, "--symbols");
 
   if (args.size() < 2) fail("apply needs <firmware.bin> <patch.anxp> -o <out.bin>");
   if (!out) fail("apply needs -o <out.bin>");
@@ -702,9 +705,12 @@ int cmdApply(std::vector<std::string> args) {
     image.setFreeSpaceRange(parseAddress(freeSpaceStr->substr(0, colon)), parseAddress(freeSpaceStr->substr(colon + 1)));
   }
 
+  std::optional<std::map<std::string, std::uint32_t>> symbols;
+  if (symbolsDbPath) symbols = anxiety::loadSymbolDb(*symbolsDbPath);
+
   PatchPackage package = PatchPackage::loadFromFile(args[1]);
 
-  PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; });
+  PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; }, symbols ? &*symbols : nullptr);
   vm.run();
 
   image.saveToFile(*out);
@@ -829,6 +835,7 @@ int cmdPatchPdos(std::vector<std::string> args) {
   std::optional<std::string> freeSpaceStr = takeFlag(args, "--free-space");
   std::optional<std::string> setVersion = takeFlag(args, "--set-version");
   std::optional<std::string> versionEntry = takeFlag(args, "--version-entry");
+  std::optional<std::string> symbolsDbPath = takeFlag(args, "--symbols");
   CipherInputs cipherInputs = takeCipherInputs(args);
 
   if (args.size() < 2) fail("patch-pdos needs <in.pdos> <patch.anxp> -o <out.pdos> --pdkey <path> --unlock-key <value>");
@@ -852,8 +859,11 @@ int cmdPatchPdos(std::vector<std::string> args) {
     image.setFreeSpaceRange(parseAddress(freeSpaceStr->substr(0, colon)), parseAddress(freeSpaceStr->substr(colon + 1)));
   }
 
+  std::optional<std::map<std::string, std::uint32_t>> symbols;
+  if (symbolsDbPath) symbols = anxiety::loadSymbolDb(*symbolsDbPath);
+
   PatchPackage package = PatchPackage::loadFromFile(args[1]);
-  PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; });
+  PatchVm vm(image, package, [](const std::string &line) { std::cout << "[patch] " << line << "\n"; }, symbols ? &*symbols : nullptr);
   vm.run();
 
   std::vector<std::uint8_t> reEncrypted = cipher->encrypt(image.bytes(), *rawContainer, cipherInputs.pdKey, cipherInputs.unlockKey);

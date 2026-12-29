@@ -12,7 +12,7 @@ local basic_bytes = pdfw.get_blob("basic.bin")
 local basic_syms = load(pdfw.get_blob("basic_symbols.lua"))()
 local basic = c_module.load_c_module(basic_bytes, basic_syms, fw_symbols.resolve)
 
--- SystemMenu_DecrementCounter
+-- menu_selectPreviousMenuItem
 local HOOK_INSTRUCTIONS = { "push {r3, lr}", "ldr r3, [pc, #?]", "ldrb r3, [r3]", "subs r0, r3, #1" }
 
 local function resolve_ldr_pc_literal(insn)
@@ -25,10 +25,10 @@ end
 local function find_hook_site()
     local matches = pdfw.find_instructions(HOOK_INSTRUCTIONS)
     if #matches == 0 then
-        error("could not find SystemMenu_DecrementCounter's entry -- this patch may not match your firmware build")
+        error("could not find menu_selectPreviousMenuItem's entry -- this patch may not match your firmware build")
     end
     if #matches > 1 then
-        error(string.format("SystemMenu_DecrementCounter's entry is ambiguous (%d matches)", #matches))
+        error(string.format("menu_selectPreviousMenuItem's entry is ambiguous (%d matches)", #matches))
     end
     local insns = pdfw.disasm(matches[1], 8)
     return {

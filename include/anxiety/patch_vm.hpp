@@ -7,7 +7,9 @@
 #include "anxiety/patch_log.hpp"
 #include "anxiety/patch_registry.hpp"
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -23,7 +25,12 @@ public:
 
 class PatchVm {
 public:
-  explicit PatchVm(FirmwareImage &image, const PatchPackage &package, std::function<void(const std::string &)> logFn = nullptr);
+  explicit PatchVm(
+    FirmwareImage &image,
+    const PatchPackage &package,
+    std::function<void(const std::string &)> logFn = nullptr,
+    const std::map<std::string, std::uint32_t> *symbols = nullptr
+  );
   ~PatchVm();
 
   PatchVm(const PatchVm &) = delete;
@@ -35,6 +42,7 @@ private:
   FirmwareImage &image_;
   const PatchPackage &package_;
   std::function<void(const std::string &)> logFn_;
+  const std::map<std::string, std::uint32_t> *symbols_;
   lua_State *lua_ = nullptr;
   Disassembler disassembler_;
   Assembler assembler_;
