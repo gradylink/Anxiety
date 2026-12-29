@@ -406,18 +406,7 @@ static void draw_custom_menu_image_during_transition(void *ctx, uint32_t customB
   }
 
   *(uint32_t *)((uint8_t *)ctx + 0x44) = rect1Handle;
-  FW_CALL(
-    void,
-    (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-    LCD_drawBitmap,
-    ctx,
-    customBgHandle,
-    -(int32_t)slidePhase,
-    0,
-    0,
-    0,
-    0
-  );
+  FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, ctx, customBgHandle, -(int32_t)slidePhase, 0, 0, 0, 0);
   *(uint32_t *)((uint8_t *)ctx + 0x44) = 0;
 }
 
@@ -452,7 +441,10 @@ void menu_render_frame(void) {
   uint8_t *menuItemCountPtr = FW_PTR(uint8_t *, menuItemCount);
   uint8_t stockRowCount = *menuItemCountPtr;
 
-  uint8_t realItemCount = *FW_PTR(uint8_t *, iconDynamicBoundary);
+  uint8_t *iconDynamicBoundaryPtr = FW_PTR(uint8_t *, iconDynamicBoundary);
+  uint8_t trueIconDynamicBoundary = *iconDynamicBoundaryPtr;
+
+  uint8_t realItemCount = trueIconDynamicBoundary;
   if (realItemCount > 6) realItemCount = 6;
 
   char **labelPtrs = FW_PTR(char **, menuItemLabelPtrs);
@@ -528,6 +520,7 @@ void menu_render_frame(void) {
 
   uint8_t totalRowCount = (uint8_t)virtualCount;
   *menuItemCountPtr = totalRowCount;
+  *iconDynamicBoundaryPtr = gameItemCount;
 
   // selection / input handling
   {
@@ -789,18 +782,7 @@ void menu_render_frame(void) {
       dimOverlay(ctx, 200, 0.5f);
     } else {
       uint8_t customBgSlidePos = *FW_PTR(uint8_t *, menuSecondaryBgSlidePos);
-      FW_CALL(
-        void,
-        (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-        LCD_drawBitmap,
-        ctx,
-        customMenuBgHandle,
-        -(int32_t)customBgSlidePos,
-        0,
-        0,
-        0,
-        0
-      );
+      FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, ctx, customMenuBgHandle, -(int32_t)customBgSlidePos, 0, 0, 0, 0);
     }
 
     fillRect(ctx, 200, 0, 200, 240, kColorWhite);
@@ -833,16 +815,7 @@ void menu_render_frame(void) {
     borderQuad[5] = 240;
     borderQuad[6] = 1000;
     borderQuad[7] = 0;
-    FW_CALL(
-      void,
-      (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule),
-      LCD_fillPolygon,
-      ctx,
-      4,
-      borderQuad,
-      kColorBlack,
-      kPolygonFillNonZero
-    );
+    FW_CALL(void, (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule), LCD_fillPolygon, ctx, 4, borderQuad, kColorBlack, kPolygonFillNonZero);
 
     FW_CALL(void, (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule), LCD_fillPolygon, ctx, 4, quad, kColorWhite, kPolygonFillNonZero);
   }
@@ -902,16 +875,7 @@ void menu_render_frame(void) {
         maskQuad[5] = bmHeight;
         maskQuad[6] = 1000;
         maskQuad[7] = 0;
-        FW_CALL(
-          void,
-          (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule),
-          LCD_fillPolygon,
-          maskCtx,
-          4,
-          maskQuad,
-          kColorWhite,
-          kPolygonFillNonZero
-        );
+        FW_CALL(void, (void *, int32_t, int32_t *, LCDSolidColor, LCDPolygonFillRule), LCD_fillPolygon, maskCtx, 4, maskQuad, kColorWhite, kPolygonFillNonZero);
       }
 
       uint8_t scrollOffset = *scrollOffsetPtr;
@@ -922,6 +886,10 @@ void menu_render_frame(void) {
 
       int32_t itemY = 5;
       int32_t i;
+      int32_t haveSelectionRect = 0;
+      int32_t selX = 0;
+      int32_t selY = 0;
+      int32_t selH = 0;
       for (i = (int32_t)scrollOffset; i < drawEnd; i++) {
         float term1 = ((float)itemY - 6.0f) / 228.0f;
         float panelXBaseScaled = (float)panelXBase * (1.0f + term1);
@@ -1018,8 +986,7 @@ void menu_render_frame(void) {
             int32_t hi = labelLen;
             while (lo < hi) {
               int32_t mid = (lo + hi + 1) / 2;
-              int32_t w =
-                FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), LCD_getTextSize, font, label, mid, kUTF8Encoding, 0, 0, (void *)0);
+              int32_t w = FW_CALL(int32_t, (void *, void *, int32_t, int32_t, int32_t, int32_t, void *), LCD_getTextSize, font, label, mid, kUTF8Encoding, 0, 0, (void *)0);
               if (w <= labelMaxWidth) lo = mid;
               else hi = mid - 1;
             }
@@ -1033,18 +1000,7 @@ void menu_render_frame(void) {
           SystemMenuItem *item = itemsArray[i];
           if (item->type == kSystemMenuItemCheckbox) {
             void *icon = (item->value > 0) ? checkedIcon : uncheckedIcon;
-            FW_CALL(
-              void,
-              (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-              LCD_drawBitmap,
-              fakeCtx,
-              (uint32_t)icon,
-              itemX + 154,
-              itemY + 3,
-              0,
-              0,
-              0
-            );
+            FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, fakeCtx, (uint32_t)icon, itemX + 154, itemY + 3, 0, 0, 0);
           } else if (item->type == kSystemMenuItemList) {
             if (currentValueLabel != (char *)0) {
               int32_t valueX = itemX + 0xae - currentValueWidth;
@@ -1056,18 +1012,7 @@ void menu_render_frame(void) {
         } else if (extItem != (MenuExtItem *)0) {
           if (extItem->type == (uint32_t)kMenuExtItemCheckbox) {
             void *icon = (*extItem->valuePtr > 0) ? checkedIcon : uncheckedIcon;
-            FW_CALL(
-              void,
-              (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-              LCD_drawBitmap,
-              fakeCtx,
-              (uint32_t)icon,
-              itemX + 154,
-              itemY + 3,
-              0,
-              0,
-              0
-            );
+            FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, fakeCtx, (uint32_t)icon, itemX + 154, itemY + 3, 0, 0, 0);
           } else if (extItem->type == (uint32_t)kMenuExtItemList) {
             if (currentValueLabel != (char *)0) {
               int32_t valueX = itemX + 0xae - currentValueWidth;
@@ -1079,18 +1024,7 @@ void menu_render_frame(void) {
         } else if (luaItem != (LuaMenuItem *)0) {
           if (luaItem->type == kSystemMenuItemCheckbox) {
             void *icon = (luaItem->value > 0) ? checkedIcon : uncheckedIcon;
-            FW_CALL(
-              void,
-              (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t),
-              LCD_drawBitmap,
-              fakeCtx,
-              (uint32_t)icon,
-              itemX + 154,
-              itemY + 3,
-              0,
-              0,
-              0
-            );
+            FW_CALL(void, (void *, uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t), LCD_drawBitmap, fakeCtx, (uint32_t)icon, itemX + 154, itemY + 3, 0, 0, 0);
           } else if (luaItem->type == kSystemMenuItemList) {
             if (currentValueLabel != (char *)0) {
               int32_t valueX = itemX + 0xae - currentValueWidth;
@@ -1135,9 +1069,7 @@ void menu_render_frame(void) {
         }
 
         if (i == (int32_t)highlightedIndex) {
-          int32_t selX = itemX - 8;
-          int32_t selY;
-          int32_t selH;
+          selX = itemX - 8;
 
           int8_t slidePhase = *FW_PTR(int8_t *, menuSlidePhase);
           if (slidePhase == 2) {
@@ -1163,7 +1095,7 @@ void menu_render_frame(void) {
             }
           }
 
-          FW_CALL(void, (void *, int32_t, int32_t, int32_t), menu_drawSelectionRect, fakeCtx, selX, selY, selH);
+          haveSelectionRect = 1;
         }
 
         int32_t rowAdvance = 31;
@@ -1173,6 +1105,10 @@ void menu_render_frame(void) {
         }
 
         itemY += rowAdvance;
+      }
+
+      if (haveSelectionRect) {
+        FW_CALL(void, (void *, int32_t, int32_t, int32_t), menu_drawSelectionRect, fakeCtx, selX, selY, selH);
       }
 
       if (totalRowCount > MENU_VISIBLE_ROWS) {
@@ -1268,25 +1204,13 @@ void menu_render_frame(void) {
       fillRect(ctx, batteryBgX, 215, 125, 25, kColorWhite);
 
       uint32_t batteryIconValue = *FW_PTR(uint32_t *, batteryIconHandle);
-      float batteryRawPercent = FW_CALL(float, (void), GetBatteryPercent);
-      float batteryPct = batteryRawPercent / 100.0f;
       int32_t batteryScrollIdle = (int32_t)*FW_PTR(uint32_t *, batteryScrollIdle);
       int32_t batteryIconX = (int32_t)iconRowSlide + 202;
 
-      FW_CALL(
-        void,
-        (void *, int32_t, int32_t, int32_t, float, uint32_t, int32_t),
-        menu_drawBatteryIcon,
-        ctx,
-        batteryIconX,
-        217,
-        batteryScrollIdle,
-        batteryPct,
-        batteryIconValue,
-        0
-      );
+      FW_CALL(void, (void *, int32_t, int32_t, int32_t, float, uint32_t, int32_t), menu_drawBatteryIcon, ctx, batteryIconX, 217, batteryScrollIdle, 1.0f, batteryIconValue, 0);
     }
   }
 
   *menuItemCountPtr = stockRowCount;
+  *iconDynamicBoundaryPtr = trueIconDynamicBoundary;
 }
