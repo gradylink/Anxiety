@@ -26,6 +26,7 @@ add_library(anxiety STATIC
   src/disasm.cpp
   src/assembler.cpp
   src/instruction_pattern.cpp
+  src/runtime_helpers.cpp
   src/symbol_db.cpp
   ${ANXIETY_CRYPTO_SOURCE}
 )

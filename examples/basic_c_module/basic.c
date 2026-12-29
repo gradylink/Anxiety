@@ -1,4 +1,5 @@
 #include "fw_api.h"
+#include "fw_libc.h"
 
 void on_counter_decremented(void) {
   // We cannot use string literals in C yet
@@ -20,5 +21,5 @@ void on_counter_decremented(void) {
   buf[14] = 'O';
   buf[15] = 'K';
   buf[16] = '\0';
-  FW_CALL(void, (const char *), puts, buf);
+  puts(buf);
 }

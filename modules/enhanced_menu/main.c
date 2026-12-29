@@ -1,4 +1,5 @@
 #include "fw_api.h"
+#include "fw_libc.h"
 #include "fw_types.h"
 
 static int32_t get_current_volume_bars(void) {
@@ -20,22 +21,14 @@ static void set_volume_bars(int32_t bars) {
 
 static void adjust_volume_by_one_bar(int32_t delta) { set_volume_bars(get_current_volume_bars() + delta); }
 
-static int32_t label_equals(const char *label, const char *expected) {
-  int32_t i;
-  for (i = 0; expected[i] != 0; i++) {
-    if (label[i] != expected[i]) return 0;
-  }
-  return label[i] == 0;
-}
-
 static int32_t anchor_label_matches(const char *rowLabel, const char *anchorLabel) {
-  if (label_equals(anchorLabel, "screenshot")) {
-    return label_equals(rowLabel, "screenshot") || label_equals(rowLabel, "saved");
+  if (strcmp(anchorLabel, "screenshot") == 0) {
+    return strcmp(rowLabel, "screenshot") == 0 || strcmp(rowLabel, "saved") == 0;
   }
-  if (label_equals(anchorLabel, "screenshot-only")) {
-    return label_equals(rowLabel, "screenshot");
+  if (strcmp(anchorLabel, "screenshot-only") == 0) {
+    return strcmp(rowLabel, "screenshot") == 0;
   }
-  return label_equals(rowLabel, anchorLabel);
+  return strcmp(rowLabel, anchorLabel) == 0;
 }
 
 typedef struct {
@@ -156,7 +149,7 @@ static PtrArray *lua_redirect_array(void) {
 
 static void lua_redirect_sync_game(char *runningBundleId) {
   char *snapshot = FW_RAM_PTR(char *, luaRedirectLastBundleId, 128);
-  int32_t changed = (runningBundleId == (char *)0) ? (snapshot[0] != 0) : !label_equals(runningBundleId, snapshot);
+  int32_t changed = (runningBundleId == (char *)0) ? (snapshot[0] != 0) : strcmp(runningBundleId, snapshot) != 0;
   if (changed) {
     PtrArray *arr = FW_RAM_PTR(PtrArray *, luaRedirectArray, 12);
     FW_CALL(void, (void *, int32_t), pd_ptrArray_init, arr, LUA_REDIRECT_ARRAY_INITIAL_CAPACITY);
@@ -557,7 +550,7 @@ void menu_render_frame(void) {
   SystemMenuItem **itemsArray = (listDescriptor != (void *)0) ? *(SystemMenuItem ***)listDescriptor : (SystemMenuItem **)0;
 
   char *runningBundleId = FW_CALL(char *, (void), pd_getCurrentBundleID);
-  int32_t isLauncher = (runningBundleId != (char *)0) && label_equals(runningBundleId, "com.panic.launcher");
+  int32_t isLauncher = (runningBundleId != (char *)0) && strcmp(runningBundleId, "com.panic.launcher") == 0;
   lua_redirect_sync_game(runningBundleId);
 
   PtrArray *luaRedirectArr = lua_redirect_array();
@@ -993,7 +986,6 @@ void menu_render_frame(void) {
   // menu items
   if ((iconRowFlags & 0x22) != 0) {
     DrawTextFn drawText = FW_PTR(DrawTextFn, LCD_drawText);
-    StrLenFn strLen = FW_PTR(StrLenFn, strlen);
     SetClipRectFn setClipRect = FW_PTR(SetClipRectFn, LCD_setClipRect);
 
     void *activeFont = FW_CALL(void *, (void *), systemassets_getCustomMenuTitleFont, ctx);
@@ -1118,7 +1110,7 @@ void menu_render_frame(void) {
         int32_t currentValueLen = 0;
         int32_t currentValueWidth = 0;
         if (currentValueLabel != (char *)0) {
-          currentValueLen = strLen(currentValueLabel);
+          currentValueLen = strlen(currentValueLabel);
           currentValueWidth = FW_CALL(
             int32_t,
             (void *, void *, int32_t, int32_t, int32_t, int32_t, void *),
@@ -1136,7 +1128,7 @@ void menu_render_frame(void) {
         int32_t labelWidth = 0;
         if (label != (char *)0) {
           void *font = (i < (int32_t)realItemCount) ? activeFont : defaultListFont;
-          int32_t labelLen = strLen(label);
+          int32_t labelLen = strlen(label);
           int32_t labelMaxWidth;
           if (!hasValueColumn) {
             labelMaxWidth = 174;
@@ -1201,7 +1193,7 @@ void menu_render_frame(void) {
               setClipRect(fakeCtx, 0, bmWidth, 0, bmHeight);
             }
           }
-        } else if (label != (char *)0 && label_equals(label, "volume")) {
+        } else if (label != (char *)0 && strcmp(label, "volume") == 0) {
           int32_t barX = itemX + 122;
           int32_t barBaseY = itemY + 25;
           int32_t loBar = (volumeBarAnim.oldBars < volumeBarAnim.newBars) ? volumeBarAnim.oldBars : volumeBarAnim.newBars;
@@ -1313,10 +1305,7 @@ void menu_render_frame(void) {
       uint8_t *contentMaskPlane = contentPixels + bmHeight * bmRowBytes;
       uint8_t *maskPixels = (uint8_t *)(maskBitmap + 0x10);
       int32_t copyBytes = bmHeight * bmRowBytes;
-      int32_t b;
-      for (b = 0; b < copyBytes; b++) {
-        contentMaskPlane[b] = maskPixels[b];
-      }
+      memcpy(contentMaskPlane, maskPixels, (size_t)copyBytes);
       uint8_t *contentFlags = (uint8_t *)(contentBitmap + 0xe);
       *contentFlags = *contentFlags | 0x1;
 
@@ -1335,8 +1324,6 @@ void menu_render_frame(void) {
     // clock
     if ((iconRowFlags & 0x24) != 0) {
       DrawTextFn drawText = FW_PTR(DrawTextFn, LCD_drawText);
-      StrLenFn strLen = FW_PTR(StrLenFn, strlen);
-      FormatStringBufferFn formatStringBuffer = FW_PTR(FormatStringBufferFn, snprintf);
 
       int32_t clockX = (int32_t)iconRowSlide + 14;
       fillRect(ctx, clockX, 215, 58, 20, kColorWhite);
@@ -1355,22 +1342,22 @@ void menu_render_frame(void) {
       char textBuf[8];
       void *font = *FW_PTR(void **, statusBarFontHandle);
       void *hourFmt = FW_PTR(void *, hourFormatStr);
-      formatStringBuffer(textBuf, 8, hourFmt, hour12);
-      int32_t hourLen = strLen(textBuf);
+      snprintf(textBuf, 8, hourFmt, hour12);
+      int32_t hourLen = strlen(textBuf);
       int32_t hourWidth = drawText(ctx, font, textBuf, hourLen, kASCIIEncoding, clockX, 215, 0, 1, 0, kWrapClip);
 
       if (colonBlinkOn) {
         void *colonStr = FW_PTR(void *, colonStr);
-        FW_CALL(void, (void *, void *), strcpy, textBuf, colonStr);
-        int32_t colonLen = strLen(textBuf);
+        strcpy(textBuf, colonStr);
+        int32_t colonLen = strlen(textBuf);
         int32_t colonX = clockX + hourWidth + 3;
         font = *FW_PTR(void **, statusBarFontHandle);
         drawText(ctx, font, textBuf, colonLen, kASCIIEncoding, colonX, 215, 0, 1, 0, kWrapClip);
       }
 
       void *minFmt = FW_PTR(void *, minuteFormatStr);
-      formatStringBuffer(textBuf, 8, minFmt, (int32_t)minute);
-      int32_t minLen = strLen(textBuf);
+      snprintf(textBuf, 8, minFmt, (int32_t)minute);
+      int32_t minLen = strlen(textBuf);
       int32_t minX = clockX + hourWidth + 8;
       font = *FW_PTR(void **, statusBarFontHandle);
       drawText(ctx, font, textBuf, minLen, kASCIIEncoding, minX, 215, 0, 1, 0, kWrapClip);

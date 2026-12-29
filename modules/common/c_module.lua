@@ -1,7 +1,11 @@
 local M = {}
 
+local function patch_bytes(bytes, offset, replacement)
+    return bytes:sub(1, offset) .. replacement .. bytes:sub(offset + #replacement + 1)
+end
+
 local function patch_u32(bytes, offset, value)
-    return bytes:sub(1, offset) .. string.pack("<I4", value) .. bytes:sub(offset + 5)
+    return patch_bytes(bytes, offset, string.pack("<I4", value))
 end
 
 function M.load_c_module(blob_bytes, syms, resolve)
@@ -13,7 +17,13 @@ function M.load_c_module(blob_bytes, syms, resolve)
         if not target then
             error("c_module: unresolved symbol '" .. import.symbol .. "' (add it to this manifest's resolve table)")
         end
-        bytes = patch_u32(bytes, import.offset, target)
+        if import.kind == "call" then
+            local call_site_va = module_va + import.offset
+            local insn = pdfw.assemble(call_site_va, string.format("bl 0x%x", target & ~1))
+            bytes = patch_bytes(bytes, import.offset, insn)
+        else
+            bytes = patch_u32(bytes, import.offset, target)
+        end
     end
 
     for _, ref in ipairs(syms.self_refs) do

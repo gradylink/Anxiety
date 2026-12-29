@@ -2,6 +2,7 @@
 
 #include "anxiety/instruction_pattern.hpp"
 #include "anxiety/pattern.hpp"
+#include "anxiety/runtime_helpers.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -439,11 +440,18 @@ int luaFindSymbol(lua_State *L) {
       return 1;
     }
     auto it = ctx.symbols->find(name);
-    if (it == ctx.symbols->end()) {
-      lua_pushnil(L);
+    if (it != ctx.symbols->end()) {
+      lua_pushinteger(L, it->second);
       return 1;
     }
-    lua_pushinteger(L, it->second);
+
+    std::optional<std::uint32_t> helperVa = findRuntimeHelper(*ctx.image, *ctx.assembler, name);
+    if (helperVa) {
+      lua_pushinteger(L, *helperVa);
+      return 1;
+    }
+
+    lua_pushnil(L);
     return 1;
   });
 }
@@ -521,12 +529,7 @@ const luaL_Reg apiFunctions[] = {
 
 } // namespace
 
-PatchVm::PatchVm(
-  FirmwareImage &image,
-  const PatchPackage &package,
-  std::function<void(const std::string &)> logFn,
-  const std::map<std::string, std::uint32_t> *symbols
-)
+PatchVm::PatchVm(FirmwareImage &image, const PatchPackage &package, std::function<void(const std::string &)> logFn, const std::map<std::string, std::uint32_t> *symbols)
     : image_(image), package_(package), logFn_(std::move(logFn)), symbols_(symbols) {
   lua_ = luaL_newstate();
   if (lua_ == nullptr) throw PatchVmError("could not create Lua state (out of memory)");

@@ -2,6 +2,7 @@
 #include "anxiety/firmware_image.hpp"
 #include "anxiety/patch_container.hpp"
 #include "anxiety/patch_vm.hpp"
+#include "anxiety/runtime_helpers.hpp"
 #include "anxiety/symbol_db.hpp"
 #include "pdos_zip.hpp"
 
@@ -424,6 +425,7 @@ CompiledModule compileCModule(
     "--unresolved-symbols=ignore-all",
     "--emit-relocs",
   };
+  for (const std::string &name : anxiety::knownRuntimeHelperNames()) ldArgs.push_back(std::format("--defsym={}=1", name));
   for (const auto &o : objFiles) ldArgs.push_back(o);
   SubprocessResult linkRes = runSubprocess(ldArgs);
   if (linkRes.exitCode != 0) fail(std::format("linking compiled module failed:\n{}", linkRes.output));
@@ -469,11 +471,13 @@ CompiledModule compileCModule(
   std::ostringstream selfRefsLua;
   std::ostringstream bssRefsLua;
   for (const Relocation &r : relocations) {
-    if (r.type != "R_ARM_ABS32") {
+    bool isCall = r.type == "R_ARM_THM_CALL";
+    if (!isCall && r.type != "R_ARM_ABS32") {
       fail(
         std::format(
           "unsupported relocation type '{}' against '{}' in section {} -- only FW_ADDR/FW_PTR/FW_CALL-style "
-          "plain address loads (R_ARM_ABS32) are supported",
+          "plain address loads (R_ARM_ABS32) and ordinary C calls to external routines (R_ARM_THM_CALL, e.g. "
+          "the __aeabi_* soft-double helpers behind double arithmetic) are supported",
           r.type,
           r.symbol,
           r.section
@@ -486,9 +490,12 @@ CompiledModule compileCModule(
     std::uint64_t blobOffset = sectionBlobBase.at(r.section) + r.sectionOffset;
 
     if (r.symbol == ".text" || r.symbol == ".rodata") {
+      if (isCall) continue;
+
       std::uint32_t targetVma = readBlobWord(blobOffset);
       selfRefsLua << std::format("    {{ offset = {:#x}, target = {:#x} }},\n", blobOffset, targetVma);
     } else if (r.symbol == ".bss") {
+      if (isCall) fail(std::format("relocation against '.bss' in {} can't be a call", linkedPath.string()));
       std::uint32_t targetVma = readBlobWord(blobOffset);
       if (targetVma < bssVma || targetVma - bssVma > bssSize) {
         fail(std::format("'.bss'-relative relocation at blob offset {:#x} targets {:#x}, outside .bss ({:#x}..{:#x})", blobOffset, targetVma, bssVma, bssVma + bssSize));
@@ -496,6 +503,9 @@ CompiledModule compileCModule(
       bssRefsLua << std::format("    {{ offset = {:#x}, bss_offset = {:#x} }},\n", blobOffset, targetVma - bssVma);
     } else if (r.symbol == ".data") {
       fail(std::format("relocation against '.data' in {} -- initialized globals/statics aren't supported", linkedPath.string()));
+    } else if (isCall) {
+      symbolsLua << std::format("    {{ symbol = \"{}\", offset = {:#x}, kind = \"call\" }},\n", r.symbol, blobOffset);
+      ++importCount;
     } else {
       symbolsLua << std::format("    {{ symbol = \"{}\", offset = {:#x} }},\n", r.symbol, blobOffset);
       ++importCount;
@@ -635,9 +645,12 @@ Usage:
                   blob suitable for pdfw.alloc + pdfw.write_bytes: no globals,
                   statics, string literals or const array initializers are
                   allowed (anything needing its own fixed address) -- only
-                  function arguments, locals, hardcoded numeric addresses, and
+                  function arguments, locals, hardcoded numeric addresses,
                   FW_ADDR/FW_PTR/FW_CALL references (see modules/common/fw_api.h
-                  and docs/C_MODULES.md) to externally-resolved symbols.
+                  and docs/C_MODULES.md) to externally-resolved symbols, and
+                  ordinary C calls to external routines (including plain
+                  double arithmetic, which the compiler lowers to calls to
+                  the __aeabi_* soft-double helpers already in the firmware).
                   --symbols writes a Lua table with two fields: exports (every
                   exported function's byte offset into the blob, to add to
                   module_va) and imports (every FW_ADDR/FW_CALL reference, as
