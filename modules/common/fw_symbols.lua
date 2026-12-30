@@ -381,6 +381,29 @@ end
 
 register_group(find_system_volume_symbols, {}, { "rawSystemVolume" })
 
+local function find_uptime_ticks_symbol()
+    local pc_current_time_millis_va = pdfw.find_symbol(resolve_real_name("pc_currentTimeMillis") or "pc_currentTimeMillis")
+    if not pc_current_time_millis_va then
+        error("GetUptimeTicks requires --symbols <symbols.db> (no real name resolved for pc_currentTimeMillis)")
+    end
+
+    local insns = pdfw.disasm(pc_current_time_millis_va, 10)
+    if not (insns[1] and insns[1].mnemonic == "push"
+            and insns[2] and insns[2].mnemonic == "mov"
+            and insns[3] and insns[3].mnemonic == "bl")
+    then
+        error("pc_currentTimeMillis has an unexpected shape -- this patch may not match your firmware build")
+    end
+    local raw_getter_va = branch_target(insns[3])
+    if not raw_getter_va then
+        error("could not resolve pc_currentTimeMillis's underlying tick-counter bl target")
+    end
+
+    return { GetUptimeTicks = raw_getter_va }
+end
+
+register_group(find_uptime_ticks_symbol, { "GetUptimeTicks" }, {})
+
 local function find_menu_item_list_symbols()
     local MENU_ITEM_LIST_PROLOGUE = {
         "ldr r3, [pc, #?]",
